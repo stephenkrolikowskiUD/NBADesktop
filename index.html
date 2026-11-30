@@ -741,6 +741,21 @@ function renderHitRateCell(name,metric,line){
   return `${rate.nonPush?(rate.overRate*100).toFixed(0)+'%':'All pushes'}<div style="font-size:9px;color:#9ca3af;font-weight:400" title="${rate.nonPush} non-push games; ${rate.push} pushes">${esc(season)} · ${logs.length} games${info.BASELINE_TYPE==='PRIOR_SEASON'?' · prior':''}</div>`;
 }
 
+function marketSideEstimates(values,line,overOdds,underOdds,reliability=1){
+  // Keep identical to nba_readiness.side_estimates; parity tested across runtimes.
+  const implied=o=>{const n=Number(o);return Number.isFinite(n)&&Math.abs(n)>=100?(n<0?Math.abs(n)/(Math.abs(n)+100):100/(n+100)):null};
+  const over=implied(overOdds),under=implied(underOdds);
+  if(over===null||under===null)return null;
+  const usable=values.filter(v=>v!==null&&v!==undefined&&String(v).trim()!==''&&Number.isFinite(Number(v))).map(Number);
+  const wins=usable.filter(v=>v>line).length,losses=usable.filter(v=>v<line).length,n=wins+losses;
+  if(n<5)return null;
+  const weight=Math.min(1,Math.max(0,reliability)),prior=over/(over+under),probability=(wins*weight+20*prior)/(n*weight+20),result={};
+  for(const [side,p,odds,ip] of [['OVER',probability,Number(overOdds),over],['UNDER',1-probability,Number(underOdds),under]]){
+    const payout=odds<0?100/Math.abs(odds):odds/100;
+    result[side]={probability:p,edge:100*(p-ip),ev:100*(n/usable.length)*(p*payout-(1-p)),games:n};
+  }
+  return result;
+}
 function getBestBets(){
   return getMemo("bestBets",()=>{if(!st.props.length||!st.playerStats.length)return[];const bets=[];const tSet=new Set(st.tonight.map(p=>normalizePlayerName(p.PLAYER_NAME)).filter(Boolean));
   for(const p of st.props){const name=cleanName(p.PLAYER_NAME),nameKey=normalizePlayerName(p.PLAYER_NAME);if(!name||!nameKey||!tSet.has(nameKey)||playerAvailability(name)!=="AVAILABLE")continue;const metric=p.METRIC;const line=parseFloat(p.DK_LINE);if(isNaN(line))continue;
@@ -753,9 +768,16 @@ function getBestBets(){
     if(oE!==null&&uE!==null){if(oE>=uE){lean="OVER";edge=oE;odds=overO;ip=oIP;hitRate=hr.overRate}else{lean="UNDER";edge=uE;odds=underO;ip=uIP;hitRate=hr.underRate}}
     else if(oE!==null){lean="OVER";edge=oE;odds=overO;ip=oIP;hitRate=hr.overRate}else{lean="UNDER";edge=uE;odds=underO;ip=uIP;hitRate=hr.underRate}
     if(edge===null)continue;const pT=derived.tonightByName.get(nameKey)||{};const flags=getSampleFlags(name);const spread=Math.abs(toNum(pT.SPREAD));const gameTotal=toNum(pT.GAME_TOTAL);const gameKey=[pT.TEAM_ABBREVIATION||"",pT.TONIGHT_OPP||""].sort().join("|");
-    const priorBaseline=pT.BASELINE_TYPE==="PRIOR_SEASON";edge*=priorBaseline?.35:flags.returning?.5:1;
+    const priorBaseline=pT.BASELINE_TYPE==="PRIOR_SEASON";
+    const fields=COMBO_STATS[metric]||[metric];
+    const values=getPlayerLogs(name).map(g=>fields.every(k=>g[k]!==null&&g[k]!==undefined&&String(g[k]).trim()!==''&&Number.isFinite(Number(g[k])))?fields.reduce((sum,k)=>sum+Number(g[k]),0):null);
+    const estimates=marketSideEstimates(values,line,overO,underO,priorBaseline?.35:flags.returning?.5:1);
+    if(!estimates)continue;
+    lean=estimates.OVER.ev>=estimates.UNDER.ev?'OVER':'UNDER';
+    const estimate=estimates[lean];edge=estimate.edge/100;odds=lean==='OVER'?overO:underO;ip=lean==='OVER'?oIP:uIP;hitRate=lean==='OVER'?hr.overRate:hr.underRate;
     bets.push({book:p.BOOK||"draftkings",name,metric,line,lean,edge,odds,impliedProb:ip,hitRate,hits:lean==="OVER"?hr.over:hr.under,total:hr.nonPush,team:pT.TEAM_ABBREVIATION||"",opp:pT.TONIGHT_OPP||"",dkLine:p.DK_LINE,overOdds:p.OVER_ODDS,underOdds:p.UNDER_ODDS,prop:p,returning:flags.returning,limitedSample:flags.limited,spread,gameTotal,gameKey,blowoutRisk:spread>10});
-  }bets.sort((a,b)=>(a.returning===b.returning?b.edge-a.edge:(a.returning?1:-1)));return bets;});
+    Object.assign(bets[bets.length-1],{modelEV:estimate.ev,modelProbability:estimate.probability,modelPolicy:'nba-symmetric-market-prior-v1'});
+  }bets.sort((a,b)=>b.modelEV-a.modelEV);return bets;});
 }
 
 // ═══ SMART SLIPS ═══
@@ -775,7 +797,6 @@ function getConvictionLegs(){
   const streakMap=new Map();try{st.streaks.forEach(s=>{streakMap.set(`${normalizePlayerName(s.player)}|${normalizePropName(s.stat)}`,s)})}catch(e){}
   const legs=[];
   for(const b of bets){
-    const evScore=Math.min(b.edge*40,10);let aiScore=0;
     const ai=aiMap.get(normalizePlayerName(b.name));let aiAgrees=false;
     let aiConflictLevel="",aiDisagreementText="";
     if(ai){
@@ -785,18 +806,13 @@ function getConvictionLegs(){
       if(samePropType && aiLean && aiLean!==b.lean){
         aiConflictLevel="strong";
         aiDisagreementText=`AI says ${aiLean} ${ai.prop_type||b.metric}`;
-        aiScore-=c==="SMASH"?3:c==="STRONG"?2:1;
       }else if(aiLean && aiLean!==b.lean){
         aiConflictLevel="soft";
         aiDisagreementText=`AI leans ${aiLean} ${ai.prop_type||""}`.trim();
-        aiScore-=c==="SMASH"?1.5:0.75;
-      }else if(aiAgreesWithBet(ai,b)){aiAgrees=true;aiScore=c==="SMASH"?6:4}
-      else{aiScore=c==="SMASH"?1.5:0.5}
+      }else if(aiAgreesWithBet(ai,b)){aiAgrees=true}
     }
-    let streakScore=0;const sk=streakMap.get(`${normalizePlayerName(b.name)}|${normalizePropName(b.metric)}`);if(sk){streakScore=sk.streak>=7?3:sk.streak>=5?2:1}
-    const reliScore=Math.min(b.total/10,2),hrScore=b.hitRate>=0.8?2:b.hitRate>=0.65?1:0;
-    let conviction=evScore+aiScore+streakScore+reliScore+hrScore;
-    if(b.blowoutRisk)conviction*=0.7;
+    const sk=streakMap.get(`${normalizePlayerName(b.name)}|${normalizePropName(b.metric)}`);
+    const conviction=b.modelEV;
     let signals=[];if(aiAgrees){const c=normalizeConfidence(ai.confidence);signals.push(c==="SMASH"?"🤖 SMASH":"🤖 AI")}
     if(aiConflictLevel==="strong")signals.push("⚠️ AI conflict");
     else if(aiConflictLevel==="soft")signals.push("⚠️ AI cross-check");
@@ -1635,7 +1651,7 @@ function render(){
       <div class="card" style="margin-bottom:10px"><div class="card-title">📡 Data Sources</div><div style="font-size:12px;color:#d1d5db;line-height:1.6"><div style="margin-bottom:6px"><span style="color:#eab308;font-weight:700">NBA API</span> — Player game logs, team advanced stats, tonight's schedule.</div><div style="margin-bottom:6px"><span style="color:#eab308;font-weight:700">The Odds API</span> — Live spreads, totals, and player props across 10+ markets.</div><div><span style="color:#eab308;font-weight:700">Google Sheets</span> — Central warehouse. Engine writes 9+ tabs; app reads live.</div></div></div>
       <div class="card" style="margin-bottom:10px"><div class="card-title">⚙️ Calculations</div><div style="font-size:12px;color:#d1d5db;line-height:1.6"><span style="color:#eab308;font-weight:700">Rolling Averages</span> L3/L5/L10/Season · <span style="color:#eab308;font-weight:700">H2H</span> vs opponent · <span style="color:#eab308;font-weight:700">Splits</span> Home/Away · <span style="color:#eab308;font-weight:700">Correlations</span> 2000+ pairs · <span style="color:#eab308;font-weight:700">EV%</span> hit rate vs implied odds · <span style="color:#eab308;font-weight:700">Line Movement</span> snapshot diffs</div></div>
       <div class="card" style="margin-bottom:10px"><div class="card-title">🤖 AI Picks — Gemini</div><div style="font-size:12px;color:#d1d5db;line-height:1.6">AI receives eligible players and quoted market lines. Picks and confidence labels remain experimental; calibration has not been established.</div></div>
-      <div class="card" style="margin-bottom:10px"><div class="card-title">💰 Best Bets & 🎫 Slips</div><div style="font-size:12px;color:#d1d5db;line-height:1.6">EV engine compares hit rates to implied odds. Slips combine EV + AI + streaks into conviction-scored parlays.</div></div>
+      <div class="card" style="margin-bottom:10px"><div class="card-title">💰 Best Bets & 🎫 Slips</div><div style="font-size:12px;color:#d1d5db;line-height:1.6">Research candidates use the engine's market-adjusted estimated return. Historical hit rates describe past games, not predicted probabilities. AI and streak labels provide context without changing leg rankings. Entry combination rules remain separate; scores are not joint win probabilities.</div></div>
       <div class="card" style="margin-bottom:10px"><div class="card-title">🧊 They're Due</div><div style="font-size:12px;color:#d1d5db;line-height:1.6">Finds cold players with strong season averages and favorable matchups tonight. These are descriptive trends; a rebound is not guaranteed.</div></div>
       <div class="card" style="margin-bottom:10px"><div class="card-title">📖 Abbreviations</div><div style="font-size:12px;color:#d1d5db;line-height:1.7">PTS — Points · REB — Rebounds · AST — Assists · STL — Steals · BLK — Blocks<br>PRA — Points + Rebounds + Assists · PR — Points + Rebounds · PA — Points + Assists · RA — Rebounds + Assists<br>FG3M — Three-Pointers Made · STOCKS — Steals + Blocks · TOV — Turnovers<br>MIN — Minutes · DD — Double-Double · FPPM — Fantasy Points Per Minute<br>DK_FP — DraftKings Fantasy Points · UD_FP — Underdog Fantasy Points<br>Edge — Historical hit rate minus implied probability, in percentage points<br>SMASH / STRONG / LEAN — Unvalidated AI labels, not calibrated probabilities<br>L3/L5/L10 — Last 3/5/10 game averages · Seas — Season average<br>H2H — Head-to-Head history vs tonight's opponent<br>DEF_RTG — Defensive Rating (points allowed per 100 possessions) · PACE — Possessions per game</div></div>
       <div class="card" style="margin-bottom:10px;border:1px solid #333"><div class="card-title">🙏 Credits</div><div style="font-size:12px;color:#d1d5db;line-height:1.6"><div>Built by <span style="color:#eab308;font-weight:700">Stephen Krolikowski</span></div><div>AI: <span style="color:#eab308;font-weight:700">Gemini 2.5 Flash Lite</span> · App: <span style="color:#eab308;font-weight:700">Claude</span> by Anthropic</div><div>Engine + dashboard fixes with <span style="color:#eab308;font-weight:700">Codex</span> by OpenAI</div><div>Props: <span style="color:#eab308;font-weight:700">The Odds API</span> · Data: <span style="color:#eab308;font-weight:700">nba_api</span></div></div></div>

@@ -372,3 +372,19 @@ With approved 90-day retention, Actions archives numeric candidate inputs,
 paired prices, histories, player context and pre-publication selection stages.
 Artifacts are run/attempt-specific and contain no credentials. They are not
 publication receipts. Local runs archive only when `NBA_AUDIT_DIR` is set.
+
+### Ranking alignment (November 30)
+
+Dashboard Best Bets now uses the engine's `nba-symmetric-market-prior-v1`
+calculation: paired prices, a 20-observation market prior, push-aware return,
+and the same prior-season/returning reliability weights. Research candidates
+are sorted by estimated return rather than raw historical hit-rate gaps.
+Entry-leg ordering uses that estimate without AI, streak or blowout bonuses.
+Historical hit rates remain descriptive; model estimates are not validated
+probabilities. Run `node tests/test_ranking_parity.cjs` for Python/JS parity.
+
+This is calculation alignment, not full selection-policy alignment: dashboard
+market filters and entry combination rules remain distinct, and published picks
+still pass through the engine's AI candidate pool and qualification gates.
+Role diagnostics and H2H have not been assigned new prediction weights. Those
+changes require archived-input evaluation before production adoption.
