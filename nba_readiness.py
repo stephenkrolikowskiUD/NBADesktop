@@ -245,7 +245,7 @@ def side_estimates(values, line, over_odds, under_odds, reliability=1.0):
     return result
 
 
-def qualify_model_picks(picks, evidence, normalize_name):
+def qualify_model_picks(picks, evidence, normalize_name, workloads=None):
     """Apply identical side-aware gates after exact market validation."""
     selected = []
     for pick in picks:
@@ -254,11 +254,13 @@ def qualify_model_picks(picks, evidence, normalize_name):
         floor = 8.0 if key[1] == 'PRA' else 5.0
         if not estimate or estimate['ev'] < floor or estimate['edge'] <= 0:
             continue
-        selected.append({**pick, 'confidence': 'LEAN',
+        from workload_policy import classify
+        selected.append(classify({**pick, 'confidence': 'LEAN',
                          'MODEL_PROBABILITY': estimate['probability'],
                          'MODEL_EV_PCT': estimate['ev'],
                          'MODEL_POLICY': 'nba-symmetric-market-prior-v1',
-                         'MODEL_GAMES': estimate['games']})
+                         'MODEL_GAMES': estimate['games']}, (workloads or {}).get(key[0], {
+                             'WORKLOAD_STATUS': 'UNKNOWN', 'WORKLOAD_REASON': 'Workload evidence unavailable'})))
     return sorted(selected, key=lambda row: row['MODEL_EV_PCT'], reverse=True)
 
 
@@ -268,6 +270,8 @@ def cap_qualified_picks(picks, normalize_name):
     players_with_pr = {normalize_name(r['player']) for r in ranked if r['prop_type'] == 'PR'}
     counts, kept = {}, []
     for row in ranked:
+        if row.get('lean') == 'UNDER' and (row.get('WORKLOAD_STATUS') != 'STABLE' or row.get('RECOMMENDATION_STATUS') == 'RESEARCH_ONLY'):
+            continue
         metric = row['prop_type']
         if metric == 'PRA' and normalize_name(row['player']) in players_with_pr:
             continue

@@ -25,7 +25,8 @@ from nba_markets import is_pregame, fetch_batch
 import nba_sources
 import nba_injuries
 from nba_readiness import side_estimates, qualify_model_picks, cap_qualified_picks
-from nba_role_audit import ROLE_FIELDS, role_context, write_snapshot
+from nba_role_audit import ROLE_FIELDS, role_context, write_snapshot, workload_context
+from workload_policy import FIELDS as WORKLOAD_FIELDS
 from nba_readiness import season_for_date, event_is_on_date, validate_market_picks, replace_sheet_values, select_analysis_history, finite_odds_probability, non_push_rate, selection_key, is_actionable_player, dashboard_stats, PERFORMANCE_POLICY, resolve_slate, slate_market_events, gemini_billing_exhausted
 
 # --- 1. AUTHENTICATION & SETUP ---
@@ -1145,6 +1146,34 @@ if injury_people:
 df_tonight_sheet['LAST_UPDATED'] = timestamp_pst
 df_tonight_sheet = df_tonight_sheet.drop_duplicates(subset=['PLAYER_NAME'])
 
+import nba_roles
+from role_history import read_history, retain, attach
+role_now = datetime.now(pytz.UTC)
+saved_roles = read_history(sh)
+known_role_dates = {str(r.get('ROLE_DATE')) for r in (saved_roles or [])
+                    if r.get('EVIDENCE_KIND') == 'FINAL_LINEUP'}
+role_dates = sorted({str(d)[:10] for d in df_logs['GAME_DATE']
+                     if str(d)[:10] not in known_role_dates and str(d)[:10] < today_str}, reverse=True)[:30]
+fetched_roles, role_errors = nba_roles.fetch_roles(today_str, role_now, start_by_team, role_dates)
+retained_roles = retain(saved_roles or [], fetched_roles, role_now)
+role_roster, _ = attach(df_tonight_sheet.to_dict('records'), [], fetched_roles, today_str, 'NBA')
+_, role_logs = attach([], df_logs.to_dict('records'), retained_roles, today_str, 'NBA')
+df_tonight_sheet = pd.DataFrame(role_roster)
+df_logs = pd.DataFrame(role_logs)
+print(f"Role feed: {len([r for r in fetched_roles if r['ROLE_DATE'] == today_str])} current players; {len(retained_roles)} retained observations")
+for error in role_errors:
+    print('Role feed warning: ' + error)
+
+workload_logs = {name: group.to_dict('records') for name, group in df_logs.groupby('PLAYER_NAME')}
+workload_evidence = {
+    normalizePlayerName(row['PLAYER_NAME']): workload_context(
+        workload_logs.get(row['PLAYER_NAME'], []), row, injury_report,
+        today_str, datetime.now(pytz.UTC), NBA_SEASON)
+    for row in df_tonight_sheet.to_dict('records')}
+for field in WORKLOAD_FIELDS:
+    df_tonight_sheet[field] = df_tonight_sheet['PLAYER_NAME'].map(
+        lambda n: workload_evidence[normalizePlayerName(n)].get(field))
+
 # --- 5.7 TEAMMATE CORRELATION MATRIX ---
 print("Calculating Teammate Correlation Matrix...")
 df_corr_base = df_logs[df_logs['PLAYER_NAME'].isin(active_player_names)][['PLAYER_NAME', 'TEAM_ABBREVIATION', 'GAME_DATE', 'DK_FP']].copy()
@@ -1590,6 +1619,7 @@ df_movers = pd.DataFrame()
 model_evidence = {}
 role_evidence = {}
 audit_candidates = []
+under_research = []
 
 if not df_props.empty and len(df_logs) > 0:
     logs_by_player = {name: group.sort_values('GAME_DATE', ascending=False) for name, group in df_logs.groupby('PLAYER_NAME')}
@@ -1614,6 +1644,11 @@ if not df_props.empty and len(df_logs) > 0:
         p_logs = logs_by_player.get(player)
         if p_logs is None or len(p_logs) < 5:
             continue
+        workload = workload_evidence.get(normalizePlayerName(player), {})
+        baseline_since = workload.get('WORKLOAD_BASELINE_SINCE')
+        model_logs = p_logs
+        if workload.get('WORKLOAD_STATUS') == 'STABLE' and baseline_since:
+            model_logs = p_logs[p_logs['GAME_DATE'].astype(str).str[:10] >= baseline_since]
 
         sample_row = df_sample_flags[df_sample_flags['PLAYER_NAME'] == player]
         limited_sample = bool(sample_row['LIMITED_SAMPLE'].iloc[0]) if not sample_row.empty else False
@@ -1641,24 +1676,34 @@ if not df_props.empty and len(df_logs) > 0:
         baseline_info = history_metadata[history_metadata['PLAYER_NAME'] == player]
         is_prior_baseline = not baseline_info.empty and baseline_info.iloc[0]['BASELINE_TYPE'] == 'PRIOR_SEASON'
         edge_multiplier = 0.35 if is_prior_baseline else (0.5 if returning else 1.0)
-        estimates = side_estimates(p_logs[metric], dk_line, over_odds, under_odds, edge_multiplier)
+        estimates = side_estimates(model_logs[metric], dk_line, over_odds, under_odds, edge_multiplier)
         if not estimates:
             continue
         role = role_context(p_logs.to_dict('records'), today_str)
         role_evidence[normalizePlayerName(player)] = role
+        workload = workload_evidence.get(normalizePlayerName(player), {})
+        if workload.get('WORKLOAD_STATUS') != 'STABLE':
+            under_research.append({'PLAYER_NAME': player, 'METRIC': metric, 'LINE': dk_line,
+                                   'SIDE': 'UNDER', 'RECOMMENDATION_STATUS': 'RESEARCH_ONLY',
+                                   'MODEL_EV_PCT': estimates['UNDER']['ev'], **workload})
         audit_candidates.append({
             'player': player, 'metric': metric, 'line': dk_line,
             'over_odds': over_odds, 'under_odds': under_odds,
-            'reliability': edge_multiplier, 'estimates': estimates, 'role': role,
+            'reliability': edge_multiplier, 'estimates': estimates, 'role': role, 'workload': workload,
             'event_id': prop.get('EVENT_ID', ''),
             'commence_time': prop.get('COMMENCE_TIME', ''),
             'quote_time': prop.get('QUOTE_TIME', ''),
             'book': prop.get('BOOK', 'draftkings'),
-            'history': json.loads(p_logs.to_json(orient='records', date_format='iso')),
+            'history': json.loads(model_logs.to_json(orient='records', date_format='iso')),
         })
         model_evidence[(normalizePlayerName(player), metric.upper(), dk_line)] = estimates
         edge_over = round(estimates['OVER']['edge'], 1)
         edge_under = round(estimates['UNDER']['edge'], 1)
+
+        best_side = max(estimates, key=lambda side: estimates[side]['ev'])
+        best_bet = best_side if estimates[best_side]['ev'] >= 5 else ''
+        if best_bet == 'UNDER' and workload.get('WORKLOAD_STATUS') != 'STABLE':
+            best_bet = ''
 
         ev_rows.append({
             'PLAYER_NAME': player, 'METRIC': metric, 'DK_LINE': dk_line, 'BOOK': prop.get('BOOK', 'draftkings'),
@@ -1678,7 +1723,10 @@ if not df_props.empty and len(df_logs) > 0:
             'EDGE_MULTIPLIER': edge_multiplier,
             'EV_OVER_$100': round(estimates['OVER']['ev'], 2),
             'EV_UNDER_$100': round(estimates['UNDER']['ev'], 2),
-            'BEST_BET': max(estimates, key=lambda side: estimates[side]['ev']) if max(v['ev'] for v in estimates.values()) >= 5 else '',
+            'BEST_BET': best_bet,
+            'UNDER_RECOMMENDATION_STATUS': 'ELIGIBLE' if workload.get('WORKLOAD_STATUS') == 'STABLE' else 'RESEARCH_ONLY',
+            'MODEL_SAMPLE_SCOPE': 'COMPARABLE_ROLE' if baseline_since and workload.get('WORKLOAD_STATUS') == 'STABLE' else 'ANALYSIS_SEASON',
+            **workload,
             'LAST_UPDATED': timestamp_pst
         })
 
@@ -1773,12 +1821,13 @@ audit_directory = os.getenv('NBA_AUDIT_DIR', '')
 audit_payload = {
     'schema': 'nba-accuracy-inputs-v1',
     'model_policy': 'nba-symmetric-market-prior-v1',
-    'selection_policy': 'qualified-ev-ranked-cap-v1',
+    'selection_policy': 'qualified-ev-workload-gated-v2',
     'captured_at': datetime.now(pytz.UTC).isoformat(),
     'slate_date': today_str, 'run_id': RUN_ID,
     'commit': os.getenv('GITHUB_SHA', ''),
     'candidates': audit_candidates,
     'player_context': json.loads(df_tonight_sheet.to_json(orient='records', date_format='iso')),
+    'role_observations': fetched_roles, 'role_feed_errors': role_errors,
 }
 if audit_directory:
     write_snapshot(os.path.join(audit_directory, 'inputs.json.gz'), audit_payload)
@@ -2167,7 +2216,7 @@ IMPORTANT: Return ONLY the JSON array. No markdown, no preamble."""
         df_picks = pd.DataFrame(validate_market_picks(
             df_picks.to_dict('records'), df_props.to_dict('records'), normalizePlayerName))
         df_picks = pd.DataFrame(qualify_model_picks(
-            df_picks.to_dict('records'), model_evidence, normalizePlayerName))
+            df_picks.to_dict('records'), model_evidence, normalizePlayerName, workload_evidence))
         if not df_picks.empty:
             df_picks['rank'] = range(1, len(df_picks) + 1)
         if not df_picks.empty:
@@ -2181,7 +2230,7 @@ IMPORTANT: Return ONLY the JSON array. No markdown, no preamble."""
         df_picks = pd.DataFrame(cap_qualified_picks(df_picks.to_dict('records'), normalizePlayerName))
         print(f'Qualified diversity cap: {qualified_count} candidates -> {len(df_picks)} selections')
         if not df_picks.empty:
-            df_picks['SELECTION_POLICY'] = 'qualified-ev-ranked-cap-v1'
+            df_picks['SELECTION_POLICY'] = 'qualified-ev-workload-gated-v2'
         if audit_directory:
             write_snapshot(os.path.join(audit_directory, 'selected.json.gz'), {
                 'run_id': RUN_ID, 'stage': 'selected-before-publication-not-a-receipt',
@@ -2251,7 +2300,7 @@ IMPORTANT: Return ONLY the JSON array. No markdown, no preamble."""
         for field in ROLE_FIELDS:
             df_picks[field] = df_picks['player'].map(
                 lambda n: role_evidence.get(normalizePlayerName(n), {}).get(field))
-        col_order += ROLE_FIELDS + ['SELECTION_POLICY']
+        col_order += ROLE_FIELDS + WORKLOAD_FIELDS + ['SELECTION_POLICY', 'RECOMMENDATION_STATUS']
         df_picks = df_picks[[c for c in col_order if c in df_picks.columns]]
         if not df_picks.empty:
             df_picks = df_picks.reset_index(drop=True)
@@ -2454,12 +2503,20 @@ safe_upload('Player_Stats', df_player_upload)
 safe_upload('Dashboard_Player_Stats', dashboard_stats(df_player_upload, df_tonight_sheet))
 safe_upload('Team_Advanced', df_team_final)
 safe_upload('Tonights_Opponent', df_tonight_sheet)
+if saved_roles is not None and retained_roles:
+    safe_upload('Role_History', pd.DataFrame(retained_roles))
+safe_upload('Role_Feed_Status', pd.DataFrame([{
+    'DATE': today_str, 'SOURCE': 'NBA daily lineups', 'CHECKED_AT': role_now.isoformat(),
+    'CURRENT_PLAYERS': len([r for r in fetched_roles if r['ROLE_DATE'] == today_str]),
+    'WARNINGS': '; '.join(role_errors), 'HISTORY_READ_OK': saved_roles is not None}]))
 safe_upload('Teammate_Correlations', df_correlation)
 safe_upload('Home_Away_Splits', ha_pivot)
 
 safe_upload('DK_Player_Props', df_props)
 safe_upload('All_Books_Props', df_all_books)
 safe_upload('Prop_EV', df_ev)
+safe_upload('Under_Research', pd.DataFrame(under_research, columns=[
+    'PLAYER_NAME', 'METRIC', 'LINE', 'SIDE', 'RECOMMENDATION_STATUS', 'MODEL_EV_PCT'] + WORKLOAD_FIELDS))
 safe_upload('Line_Movers', df_movers)
 
 if not df_picks.empty:

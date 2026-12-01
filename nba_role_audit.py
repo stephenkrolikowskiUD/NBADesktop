@@ -7,8 +7,57 @@ import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from workload_policy import assess, flag
+
+
+def workload_context(logs, player, report, day, now, season):
+    """Do not infer starting assignments or injury causality from box scores."""
+    team = player.get('CURRENT_TEAM') or player.get('TEAM_ABBREVIATION')
+    absent = [p.get('player', 'Unknown teammate') for p in report.get('players', [])
+              if p.get('team') == team and name(p.get('player')) != name(player.get('PLAYER_NAME'))
+              and str(p.get('status', '')).upper() not in {'AVAILABLE'}]
+    try:
+        stamp = datetime.fromisoformat(str(report.get('reported_at', '')).replace('Z', '+00:00'))
+        fresh = stamp.tzinfo is not None and 0 <= (now-stamp).total_seconds() <= 6*3600
+    except (TypeError, ValueError):
+        fresh = False
+    injury_verified = (fresh and report.get('official') and report.get('source')
+                       and report.get('slate_date') == day and team in report.get('submitted_teams', [])
+                       and team not in report.get('unsubmitted_teams', []))
+    history = []
+    for row in logs:
+        if row.get('SEASON') != season:
+            continue
+        values = [number(row.get(k)) for k in ('FGA', 'FTA', 'TOV')]
+        history.append({'date': row.get('GAME_DATE'), 'minutes': row.get('MIN'),
+                        'team': row.get('TEAM_ABBREVIATION'), 'role': row.get('STARTER_STATUS'),
+                        'absences': row.get('ROLE_ABSENCES'), 'context_verified': row.get('ROLE_CONTEXT_VERIFIED'),
+                        'opportunities': values[0]+.44*values[1]+values[2] if all(v is not None for v in values) else None})
+    context = {'team': team, 'teammate_absences': absent, 'returning': player.get('RETURNING'),
+               'restricted': player.get('MINUTES_RESTRICTED'), 'date': player.get('LINEUP_DATE'),
+               'checked_at': player.get('LINEUP_CHECKED_AT'), 'source': player.get('LINEUP_SOURCE'),
+               'verified': bool(injury_verified) and str(player.get('LINEUP_VERIFIED')).upper() in {'TRUE', '1'},
+               'valid_until': (stamp+timedelta(hours=6)).isoformat() if fresh else '',
+               'role': player.get('STARTER_STATUS')}
+    if player.get('ROLE_HISTORY_REQUIRED'):
+        # Official injury uncertainty always wins over a lineup roster.
+        from role_history import names
+        lineup_absent = names(player.get('TEAMMATE_ABSENCES'))
+        official_absent = names(absent)
+        context.update(teammate_absences=player.get('TEAMMATE_ABSENCES'),
+                       require_teammate_history=True,
+                       teammate_uncertain=(flag(player.get('TEAMMATE_UNCERTAIN'))
+                           or lineup_absent is None or not set(official_absent or []).issubset(set(lineup_absent or []))
+                           or any(p.get('team') == team and str(p.get('status', '')).upper()
+                                  not in {'OUT', 'AVAILABLE'} for p in report.get('players', []))))
+        context['verified'] = context['verified'] and str(player.get('TEAMMATE_CONTEXT_VERIFIED')).upper() in {'TRUE', '1'}
+        from role_history import instant
+        expiry = instant(player.get('LINEUP_VALID_UNTIL'))
+        if expiry and fresh:
+            context['valid_until'] = min(expiry, stamp+timedelta(hours=6)).isoformat()
+    return assess(history, context, day, now, 'NBA')
 
 ROLE_FIELDS = ['ROLE_AUDIT_POLICY', 'ROLE_HISTORY_N', 'ROLE_RECENT_MIN',
                'ROLE_EARLIER_MIN', 'ROLE_MIN_DELTA', 'ROLE_RECENT_USAGE',

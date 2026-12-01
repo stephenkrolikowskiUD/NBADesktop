@@ -713,8 +713,8 @@ function getPlayerLogs(name){
 }
 
 // ═══ +EV ENGINE ═══
-function getHitRate(name,metric,line){
-  const logs=getPlayerLogs(name);if(logs.length<5)return null;
+function getHitRate(name,metric,line,logsOverride=null){
+  const logs=logsOverride||getPlayerLogs(name);if(logs.length<5)return null;
   const ln=parseFloat(line);if(isNaN(ln))return null;
   let over=0,under=0,push=0;
   for(const g of logs){
@@ -756,13 +756,42 @@ function marketSideEstimates(values,line,overOdds,underOdds,reliability=1){
   }
   return result;
 }
+function workloadRow(name,isG=false){
+  return (isG?(st.gTonight||[]):(st.tonight||[])).find(r=>normalizePlayerName(r.PLAYER_NAME||r.player_name)===normalizePlayerName(name))||{};
+}
+function workloadLogs(name,logs,isG=false){
+  const row=workloadRow(name,isG),since=String(row.WORKLOAD_BASELINE_SINCE||'');
+  return row.WORKLOAD_POLICY==='workload-stability-v2'&&row.WORKLOAD_STATUS==='STABLE'&&/^\d{4}-\d{2}-\d{2}$/.test(since)
+    ?logs.filter(g=>String(g.GAME_DATE||g.game_date||'').slice(0,10)>=since):logs;
+}
+function workloadAllowsSide(name,side,isG=false){
+  if(!['UNDER','FADE'].includes(String(side).toUpperCase()))return true;
+  const row=workloadRow(name,isG),stamp=Date.parse(row.WORKLOAD_CHECKED_AT),age=Date.now()-stamp;
+  const day=typeof activeSlateDate==='function'?activeSlateDate():easternTodayISO();
+  return row.WORKLOAD_POLICY==='workload-stability-v2'&&row.WORKLOAD_STATUS==='STABLE'&&row.WORKLOAD_DATE===day&&Number.isFinite(age)&&age>=0&&age<=6*3600000&&Date.parse(row.WORKLOAD_VALID_UNTIL)>Date.now();
+}
+function workloadResearchHTML(){
+  const rows=(st.props||[]).filter(p=>{
+    const isG=['SV','GA','G_W','G_SV','G_GA'].includes(p.METRIC),row=workloadRow(p.PLAYER_NAME,isG);
+    const day=typeof activeSlateDate==='function'?activeSlateDate():easternTodayISO();
+    return (row.SLATE_DATE===day||String(row.LAST_UPDATED||'').slice(0,10)===day)&&
+      !workloadAllowsSide(p.PLAYER_NAME,'UNDER',isG)&&p.DK_LINE!==null&&p.DK_LINE!==undefined&&String(p.DK_LINE).trim()!==''&&Number.isFinite(Number(p.DK_LINE));
+  });
+  if(!rows.length)return '';
+  return '<details class="card" style="margin:12px 16px;padding:16px;overflow-wrap:anywhere"><summary>Lowers: research only ('+rows.length+' markets)</summary><p>Changing or unverified workload. These markets are excluded from ranked recommendations and entry suggestions, not flipped to overs.</p>'+rows.slice(0,40).map(p=>{
+    const row=workloadRow(p.PLAYER_NAME,['SV','GA','G_W','G_SV','G_GA'].includes(p.METRIC));
+    const reason=row.WORKLOAD_STATUS==='STABLE'?'Workload verification is expired or not valid for this slate':row.WORKLOAD_REASON||'Current workload evidence unavailable';
+    return '<p><strong>'+esc(p.PLAYER_NAME)+' · UNDER '+esc(p.DK_LINE)+' '+esc(p.METRIC)+'</strong><br>'+esc(reason)+'</p>';
+  }).join('')+(rows.length>40?'<p>Showing the first 40 markets. All affected lowers remain research-only.</p>':'')+'</details>';
+}
 function getBestBets(){
   return getMemo("bestBets",()=>{if(!st.props.length||!st.playerStats.length)return[];const bets=[];const tSet=new Set(st.tonight.map(p=>normalizePlayerName(p.PLAYER_NAME)).filter(Boolean));
   for(const p of st.props){const name=cleanName(p.PLAYER_NAME),nameKey=normalizePlayerName(p.PLAYER_NAME);if(!name||!nameKey||!tSet.has(nameKey)||playerAvailability(name)!=="AVAILABLE")continue;const metric=p.METRIC;const line=parseFloat(p.DK_LINE);if(isNaN(line))continue;
     const MIN_LINES={STL:1.5,BLK:1.5,AST:2.5,TOV:1.5};if(MIN_LINES[metric]&&line<MIN_LINES[metric])continue;
     if(metric==="STL"||metric==="BLK")continue;
     const overO=parseInt(p.OVER_ODDS),underO=parseInt(p.UNDER_ODDS);if(isNaN(overO)&&isNaN(underO))continue;
-    const hr=getHitRate(name,metric,line);if(!hr||hr.total<5||!hr.nonPush)continue;
+    const roleLogs=workloadLogs(name,getPlayerLogs(name));
+    const hr=getHitRate(name,metric,line,roleLogs);if(!hr||hr.total<5||!hr.nonPush)continue;
     const oIP=impliedProb(overO),uIP=impliedProb(underO);let oE=null,uE=null;if(oIP!==null)oE=hr.overRate-oIP;if(uIP!==null)uE=hr.underRate-uIP;
     let lean,edge,odds,ip,hitRate;
     if(oE!==null&&uE!==null){if(oE>=uE){lean="OVER";edge=oE;odds=overO;ip=oIP;hitRate=hr.overRate}else{lean="UNDER";edge=uE;odds=underO;ip=uIP;hitRate=hr.underRate}}
@@ -770,14 +799,15 @@ function getBestBets(){
     if(edge===null)continue;const pT=derived.tonightByName.get(nameKey)||{};const flags=getSampleFlags(name);const spread=Math.abs(toNum(pT.SPREAD));const gameTotal=toNum(pT.GAME_TOTAL);const gameKey=[pT.TEAM_ABBREVIATION||"",pT.TONIGHT_OPP||""].sort().join("|");
     const priorBaseline=pT.BASELINE_TYPE==="PRIOR_SEASON";
     const fields=COMBO_STATS[metric]||[metric];
-    const values=getPlayerLogs(name).map(g=>fields.every(k=>g[k]!==null&&g[k]!==undefined&&String(g[k]).trim()!==''&&Number.isFinite(Number(g[k])))?fields.reduce((sum,k)=>sum+Number(g[k]),0):null);
+    const values=roleLogs.map(g=>fields.every(k=>g[k]!==null&&g[k]!==undefined&&String(g[k]).trim()!==''&&Number.isFinite(Number(g[k])))?fields.reduce((sum,k)=>sum+Number(g[k]),0):null);
     const estimates=marketSideEstimates(values,line,overO,underO,priorBaseline?.35:flags.returning?.5:1);
     if(!estimates)continue;
     lean=estimates.OVER.ev>=estimates.UNDER.ev?'OVER':'UNDER';
+    if(!workloadAllowsSide(name,lean))continue;
     const estimate=estimates[lean];edge=estimate.edge/100;odds=lean==='OVER'?overO:underO;ip=lean==='OVER'?oIP:uIP;hitRate=lean==='OVER'?hr.overRate:hr.underRate;
     bets.push({book:p.BOOK||"draftkings",name,metric,line,lean,edge,odds,impliedProb:ip,hitRate,hits:lean==="OVER"?hr.over:hr.under,total:hr.nonPush,team:pT.TEAM_ABBREVIATION||"",opp:pT.TONIGHT_OPP||"",dkLine:p.DK_LINE,overOdds:p.OVER_ODDS,underOdds:p.UNDER_ODDS,prop:p,returning:flags.returning,limitedSample:flags.limited,spread,gameTotal,gameKey,blowoutRisk:spread>10});
     Object.assign(bets[bets.length-1],{modelEV:estimate.ev,modelProbability:estimate.probability,modelPolicy:'nba-symmetric-market-prior-v1'});
-  }bets.sort((a,b)=>b.modelEV-a.modelEV);return bets;});
+  }bets.sort((a,b)=>b.modelEV-a.modelEV);return bets;}).filter(b=>workloadAllowsSide(b.name,b.lean));
 }
 
 // ═══ SMART SLIPS ═══
@@ -1170,7 +1200,7 @@ function buildCandidatePool(gameId){
     const prop=entryFindProp(pick.player,pick.prop_type,pick.line);
     if(!prop)return;
     const lean=String(pick.lean||'').toUpperCase();
-    if(!['OVER','UNDER'].includes(lean))return;
+    if(!['OVER','UNDER'].includes(lean)||!workloadAllowsSide(pick.player,lean))return;
     const odds=lean==='OVER'?prop.OVER_ODDS:prop.UNDER_ODDS;
     if(impliedProb(odds)===null)return;
     const key=[normalizePlayerName(pick.player),entryMetric(pick.prop_type),lean].join('|');
@@ -1180,6 +1210,7 @@ function buildCandidatePool(gameId){
   (st.props||[]).forEach(prop=>{
     if(!playerNames.has(normalizePlayerName(prop.PLAYER_NAME))||!Number.isFinite(Number(prop.DK_LINE))||prop.DK_LINE==='')return;
     ['OVER','UNDER'].forEach(lean=>{
+      if(!workloadAllowsSide(prop.PLAYER_NAME,lean))return;
       const odds=lean==='OVER'?prop.OVER_ODDS:prop.UNDER_ODDS;
       if(impliedProb(odds)===null)return;
       const key=[normalizePlayerName(prop.PLAYER_NAME),entryMetric(prop.METRIC),lean].join('|');
@@ -1206,7 +1237,7 @@ function gamePageData(id){
   const roster=gameRoster(id),names=new Set(roster.map(r=>normalizePlayerName(r.player))),selections=new Map(),signals=[];
   const belongs=name=>names.has(normalizePlayerName(name));
   const add=(p,source)=>{
-    if(!belongs(p.player)||p.line===null||p.line===undefined||String(p.line).trim()===''||!Number.isFinite(Number(p.line))||!['OVER','UNDER'].includes(String(p.lean).toUpperCase()))return;
+    if(!belongs(p.player)||!workloadAllowsSide(p.player,p.lean)||p.line===null||p.line===undefined||String(p.line).trim()===''||!Number.isFinite(Number(p.line))||!['OVER','UNDER'].includes(String(p.lean).toUpperCase()))return;
     const key=gameSelectionKey(p);
     if(!selections.has(key))selections.set(key,{...p,key,sources:[]});
     const sources=selections.get(key).sources;if(!sources.includes(source))sources.push(source);
@@ -1269,7 +1300,7 @@ function renderGameEntryView(){
   const marketRows=data.candidates.map(p=>`<div class="game-row"><div>${playerLink(p.player,p.prop_type,p.line)}<small>${esc(p.prop_type)} · ${esc(bookLabel(p.prop))} captured quote</small></div><strong>${esc(p.lean)} ${esc(p.line)} · ${esc(entryFmtOdds(p.odds))}</strong>${gameAction(p,id,data.candidates)}</div>`).join('');
   const trayRows=tray.map(p=>{
     const live=getResearchSchedule().some(g=>g.id===p.gameId)?buildCandidatePool(p.gameId).candidates.find(c=>gameSelectionKey(c)===p.key):null;
-    const status=!live?'Unavailable or started; do not use':String(live.odds)!==String(p.odds)?'Price changed; recheck your book':'Recheck price at your book';
+    const status=!workloadAllowsSide(p.player,p.lean)?'Research only: workload changing or unverified':!live?'Unavailable or started; do not use':String(live.odds)!==String(p.odds)?'Price changed; recheck your book':'Recheck price at your book';
     return `<div class="game-row"><div>${esc(p.player)}<small>${esc(p.lean)} ${esc(p.line)} ${esc(p.prop_type)} · saved ${esc(entryFmtOdds(p.odds))}<br>${esc(status)}</small></div><button aria-label="Remove ${esc(p.player)}" onclick="removeGameLeg(${esc(JSON.stringify(p.key))})">Remove</button></div>`;
   }).join('');
   return `${schedule}<div class="game-hub"><h2>${teamBadge(game.teams[0])} vs ${teamBadge(game.teams[1])}</h2><p class="game-note">${esc(activeSlateDate())} · ${game.startMs===null?'Start time unavailable':esc(new Date(game.startMs).toLocaleTimeString('en-US',{timeZone:'America/New_York',hour:'numeric',minute:'2-digit',timeZoneName:'short'}))} · ${game.startMs!==null&&Date.now()>=game.startMs?'Started; entry additions locked':'Pregame research'}</p><div class="game-layout"><main><h3>Selections around the dashboard</h3><p class="game-note">Repeated selections appear once with their sources. Multiple sources are not independent evidence of an edge.</p>${selectionRows||'<p>No selections for this game in the current feed.</p>'}<h3>Streaks, heaters &amp; due</h3><p class="game-note">Historical signals, not additional picks or predicted outcomes.</p>${renderGameSignals(data)}<details><summary>Browse eligible markets (${data.candidates.length})</summary><p class="game-note">Confirmed available players, known future start, valid captured odds. These are options, not recommendations.</p>${marketRows||'<p>No eligible markets. Availability or start time may be unconfirmed.</p>'}</details><h3>Player research</h3>${[...new Map(data.roster.map(r=>[normalizePlayerName(r.player),r])).values()].map(r=>`<div class="game-row">${gamePlayerIdentity(r.player,data.roster)}<small>${esc(playerAvailability(r.player))}</small></div>`).join('')}</main><aside class="game-tray" id="game-entry-tray"><h3>Your entry · ${tray.length}/8</h3><p class="game-note">Saved on this device for this slate, across games. One selection per player. Nothing is added automatically.</p>${trayRows||'<p>No selections yet.</p>'}<p class="game-note">Same-game legs can be correlated. No combined odds or payout is estimated; use the actual offer at your book.</p></aside></div><button class="game-mobile-tray" onclick="document.getElementById('game-entry-tray').scrollIntoView({behavior:'smooth'})">View entry · ${tray.length} selections</button></div>`;
@@ -1423,7 +1454,8 @@ function render(){
   const app=document.getElementById("app");
   if(st.loading){app.innerHTML=`<div class="loading"><div style="font-size:32px;animation:bounce .8s ease-in-out infinite">🏀</div><div style="color:#666;font-size:14px">Loading dashboard...</div></div>`;return}
   if(st.error){app.innerHTML=`<div class="error">⚠️ ${esc(st.error)}<br><br><span style="color:#9ca3af;font-size:12px">Check the latest engine run and its published feed tabs before retrying.</span><br><br><button class="refresh-btn" id="retryBtn">Retry</button></div>`;document.getElementById("retryBtn")?.addEventListener("click",loadAllData);return}
-  const{tonight,props,splits,player,metric,line,activeTab,oppFilter,aiPicks,picksView}=st;
+  const{tonight,props,splits,player,metric,line,activeTab,oppFilter,picksView}=st;
+  const aiPicks=st.aiPicks.filter(p=>workloadAllowsSide(p.player,p.lean));
   const lineNum=parseFloat(line)||0;const playerKey=normalizePlayerName(player);const pT=tonight.find(t=>normalizePlayerName(t.PLAYER_NAME)===playerKey)||{};
   const pHasLogs=hasLogs(player);
   if(st.chartPlayer!==playerKey){st.chartPlayer=playerKey;st.chartOpponent='ALL';st.chartVenue='ALL';}
@@ -1643,7 +1675,7 @@ function render(){
     <div class="timestamp" style="color:#555;font-size:9px;padding-top:0">Made by S. Krolikowski w/ Claude · 2026</div>
   </div>
   <div class="page ${activeTab==="gamelog"?"active":""}">${logHTML}</div>
-  <div class="page ${activeTab==="picks"?"active":""}">${picksHTML}</div>
+  <div class="page ${activeTab==="picks"?"active":""}">${workloadResearchHTML()}${picksHTML}</div>
   <div class="page ${activeTab==="stats"?"active":""}">${renderStatsView()}</div>
   <div class="page ${activeTab==="entry"?"active":""}">${renderGameEntryView()}</div>
   <div class="page ${activeTab==="method"?"active":""}">

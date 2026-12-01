@@ -388,3 +388,64 @@ market filters and entry combination rules remain distinct, and published picks
 still pass through the engine's AI candidate pool and qualification gates.
 Role diagnostics and H2H have not been assigned new prediction weights. Those
 changes require archived-input evaluation before production adoption.
+
+### Lower workload protection (November 30)
+
+Unders now require `WORKLOAD_STATUS=STABLE` before entering ranked picks or
+entry suggestions. Changing and unknown workloads are `RESEARCH_ONLY`; they
+remain in the current `Under_Research` tab and archived candidate inputs, not
+the published-pick ledger. The dashboard has a collapsible research-only list,
+and its market rankings, current picks and entry builder enforce the same gate.
+An excluded lower is not automatically replaced with an over. Existing grades
+and historical ledger rows are unchanged.
+
+`workload-stability-v2` compares the last three pregame, current-season games
+with five to ten earlier games. A minutes change of at least 3 minutes or 15%,
+or an opportunity change of at least 2 or 25%, triggers review. Opportunity is
+FGA + 0.44 FTA + TOV, not official usage percentage. Team/starting-role changes,
+returning or restricted players, and new absent/uncertain teammates also trigger
+review. Missing measurements or contradictory duplicate logs are unknown.
+These thresholds are safety rules, not fitted accuracy improvements.
+
+Stable additionally requires a fresh, submitted official team injury report
+and verified current starting-role context. The context contract is
+`STARTER_STATUS` (explicit STARTER/BENCH, also present in historical rows),
+`LINEUP_DATE`, `LINEUP_CHECKED_AT` (timezone-aware), `LINEUP_SOURCE`, and
+`LINEUP_VERIFIED`. Neither minutes nor an injury report establishes starting
+status. `nba_roles.py` now connects the NBA public, dated daily-lineup JSON
+feed. Explicit position slots identify starters; explicit active reserves
+identify bench players. Expected lineups remain labeled PROJECTED; confirmed
+lineups are labeled CONFIRMED. Sourced context does not mean a projection
+is confirmed. In-progress games, partial starting fives, conflicting identities,
+and unrecognized response shapes do not establish current roles.
+
+Each run retains role observations in `Role_History` for 90 days and publishes
+`Role_Feed_Status` (coverage and errors). No new key is needed. Historical
+confirmed final lineups are fetched for up to 30 missing dates per run and
+labeled FINAL_LINEUP: actual past role evidence, NOT pregame publication proof.
+Current records are timestamped observations, not inferred source update times.
+Failed history reads never overwrite the saved history. Failed feed requests
+leave affected roles unknown. Existing schedules already include later runs;
+no extra odds requests or new schedule has been added.
+
+A long-term absence is no longer an automatic veto. The most recent eight or
+more consecutive measured games must share today's team, starting role and
+sourced teammate-availability set, with stable minutes/opportunities. The
+comparison stops at the first mismatch or missing observation; it cannot
+cherry-pick older matching games. Official injury uncertainty still overrides
+a lineup roster. New absences and returning teammates therefore require a new
+baseline. NBA historical inactive lists include non-injury absences too; the
+policy deliberately makes no claim about injury causality.
+
+`WORKLOAD_BASELINE_SINCE` records the start of the comparable stretch (up to
+13 games). Engine estimates and dashboard market rankings use this stretch
+when workload is stable; historical charts and grades retain their original
+scope. Missing history may still require a warm-up period.
+
+Context expires after six hours at most; the earlier injury/lineup expiry is
+exported as `WORKLOAD_VALID_UNTIL`. Browser checks fail closed for older feeds,
+wrong dates, absent policies and expired verification. Selection policy is
+`qualified-ev-workload-gated-v2`; the probability formula is unchanged,
+but its sample is now the comparable-role stretch when available.
+Run `PYTHONDONTWRITEBYTECODE=1 NBA_BACKUP_DIR=/tmp/nba-workload-test-backups python3 -m unittest discover -s tests -p 'test_*.py'`
+and `node --test tests/*.cjs` for regression checks.

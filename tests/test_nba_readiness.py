@@ -70,6 +70,9 @@ class Response:
         self.payload = payload
     def json(self):
         return self.payload
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError('Fixture HTTP failure')
 
 
 class FrameResponse:
@@ -156,6 +159,8 @@ class EngineTests(unittest.TestCase):
         tipoff=datetime.fromisoformat(target+'T23:59:59').replace(tzinfo=ZoneInfo('America/New_York')).isoformat()
         event={'id':'today','commence_time':tipoff,'home_team':'Los Angeles Lakers','away_team':'New York Knicks'}
         def get(url, **kwargs):
+            if url.startswith('https://stats.nba.com/js/data/leaders/00_daily_lineups_'):
+                return Response({'games': []})
             if url.endswith('/events'): return Response(([event,{**event,'id':'failed'}] if props_failure else [event]) if games else [])
             if url.endswith('/odds'):
                 if '/events/failed/' in url:

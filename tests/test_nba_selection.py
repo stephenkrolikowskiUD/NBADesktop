@@ -12,10 +12,17 @@ class SelectionTests(unittest.TestCase):
                       lean='UNDER' if i == 4 else 'OVER') for i in range(5)]
         evidence = {(str(i), 'PTS', 1): {p['lean']: dict(ev=ev, edge=2, probability=.6, games=10)}
                     for i, (p, ev) in enumerate(zip(picks, [1, 2, 6, 7, 10]))}
-        qualified = qualify_model_picks(picks, evidence, str)
+        qualified = qualify_model_picks(picks, evidence, str, {'4': {'WORKLOAD_STATUS': 'STABLE'}})
         result = cap_qualified_picks(qualified, str)
         self.assertEqual([p['player'] for p in result], ['4', '3', '2'])
         self.assertEqual(result[0]['lean'], 'UNDER')
+
+    def test_unknown_lower_is_retained_as_research_but_cannot_consume_cap(self):
+        pick = dict(player='Unknown', prop_type='PTS', line=20.5, lean='UNDER')
+        evidence = {('Unknown', 'PTS', 20.5): {'UNDER': dict(ev=20, edge=10, probability=.7, games=20)}}
+        rows = qualify_model_picks([pick], evidence, str)
+        self.assertEqual(rows[0]['RECOMMENDATION_STATUS'], 'RESEARCH_ONLY')
+        self.assertEqual(cap_qualified_picks(rows, str), [])
 
     def test_sides_are_symmetric(self):
         over = side_estimates([2] * 9 + [0], 1, -110, -110)
