@@ -2550,6 +2550,19 @@ if not df_picks.empty:
         publish_status('FAILED')
         raise
 
+try:
+    from nba_minutes_challenger import capture, merge_history
+    shadow_rows = capture({**audit_payload, 'captured_at': datetime.now(pytz.UTC).isoformat()})
+    if shadow_rows:
+        try:
+            shadow_existing = sh.worksheet('Minutes_Shadow_History').get_all_records()
+        except gspread.exceptions.WorksheetNotFound:
+            shadow_existing = []
+        safe_upload('Minutes_Shadow_History', pd.DataFrame(merge_history(shadow_existing, shadow_rows)))
+        safe_upload('Minutes_Shadow_Current', pd.DataFrame(shadow_rows))
+except Exception as error:
+    print(f'WARNING: observation-only minutes study not saved: {error}')
+
 print("\n" + "=" * 60)
 print("🏀 NBA ENGINE v8.5 — RUN COMPLETE")
 print("=" * 60)

@@ -724,6 +724,24 @@ print(f"   📋 Dates:     {', '.join(dates_to_grade)}")
 print("=" * 60)
 
 # --- 8. SHOW CUMULATIVE RECORD ---
+try:
+    from nba_minutes_challenger import report as minutes_shadow_report
+    from datetime import datetime as shadow_datetime
+    from zoneinfo import ZoneInfo
+    shadow_history = sh.worksheet('Minutes_Shadow_History').get_all_records()
+    shadow_logs = sh.worksheet('Player_Stats').get_all_records()
+    shadow_results, shadow_summary = minutes_shadow_report(
+        shadow_history, shadow_logs,
+        shadow_datetime.now(ZoneInfo('America/New_York')).date().isoformat())
+    if shadow_results:
+        for tab, rows in [('Minutes_Shadow_Results', shadow_results), ('Minutes_Shadow_Summary', shadow_summary)]:
+            if not pick_perf_safe_upload(sh, tab, pd.DataFrame(rows)):
+                raise RuntimeError('Could not publish ' + tab)
+except gspread.exceptions.WorksheetNotFound:
+    print('Minutes shadow study has not captured a slate yet.')
+except Exception as error:
+    print(f'WARNING: observation-only minutes report failed: {error}')
+
 print("\n📊 Cumulative Record (all graded picks):")
 ws_fresh = sh.worksheet('Daily_Picks')
 all_fresh = ws_fresh.get_all_records()
