@@ -83,11 +83,40 @@ def capture(payload):
 
 def merge_history(existing, incoming):
     """Keep first capture immutable, including on a repeated run."""
-    result = {}
-    for row in existing + incoming:
-        key = tuple(str(row.get(k, '')) for k in ('POLICY', 'RUN_ID', 'PLAYER_ID', 'METRIC', 'BOOK'))
-        result.setdefault(key, row)
-    return list(result.values())
+    def key(row):
+        return tuple(str(row.get(k, '')) for k in
+                     ('POLICY', 'DATE', 'EVENT_ID', 'RUN_ID', 'PLAYER_ID', 'METRIC', 'BOOK'))
+
+    # Older snapshots may share a restamped RUN_ID. Never collapse saved rows.
+    result = list(existing)
+    seen = {key(row) for row in existing}
+    for row in incoming:
+        identity = key(row)
+        if identity not in seen:
+            result.append(row)
+            seen.add(identity)
+    return result
+
+
+def append_history(ws, incoming, season, clean):
+    """Append only new observations; snapshot writers restamp the entire sheet."""
+    values = ws.get_all_values()
+    headers = list(values[0]) if values else []
+    if values and (not {'DATE', 'RUN_ID', 'PLAYER_ID', 'METRIC'} <= set(headers)
+                   or len(set(headers)) != len(headers)):
+        raise ValueError('Unexpected minutes history header')
+    existing = [dict(zip(headers, row)) for row in values[1:]]
+    new = merge_history(existing, incoming)[len(existing):]
+    if not new:
+        return
+    rows = [dict(row, SLATE_DATE=row['DATE'], SEASON=season) for row in new]
+    columns = headers + [k for k in rows[0] if k not in headers]
+    if columns != headers:
+        if len(columns) > ws.col_count:
+            ws.add_cols(len(columns) - ws.col_count)
+        ws.update(range_name='A1', values=[columns], value_input_option='RAW')
+    ws.append_rows([[clean(row.get(k, '')) for k in columns] for row in rows],
+                   value_input_option='RAW')
 
 
 def report(history, logs, today):

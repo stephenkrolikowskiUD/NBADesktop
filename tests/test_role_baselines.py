@@ -25,6 +25,12 @@ class RoleBaselineTests(unittest.TestCase):
             self.assertEqual(role['WORKLOAD_STATUS'], 'STABLE')
             self.assertEqual(role['WORKLOAD_BASELINE_SINCE'], '2026-11-01')
 
+    def test_timestamp_history_returns_iso_cutoff_for_engine_filter(self):
+        import pandas as pd
+        for row in self.history:
+            row['date'] = pd.Timestamp(row['date'])
+        self.assertEqual(self.check()['WORKLOAD_BASELINE_SINCE'], '2026-11-01')
+
     def test_new_absence_uncertainty_and_return_block(self):
         self.context['teammate_absences'] = '["Star", "New injury"]'
         self.assertNotEqual(self.check()['WORKLOAD_STATUS'], 'STABLE')

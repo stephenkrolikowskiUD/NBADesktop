@@ -90,6 +90,19 @@ def log_row(date, team='BOS', points=10):
 
 
 class SafetyTests(unittest.TestCase):
+    def test_history_read_failure_is_not_a_first_run(self):
+        tree = ast.parse((ROOT / 'NBAEnginev5-4.py').read_text())
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'load_existing_player_logs')
+        book = Mock()
+        namespace = dict(sh=book, gspread=gspread, pd=pd)
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), 'player-history', 'exec'), namespace)
+        read = namespace['load_existing_player_logs']
+        book.worksheet.return_value.get_all_records.side_effect = RuntimeError('read failed')
+        with self.assertRaises(RuntimeError):
+            read('Player_Stats', ['PLAYER_ID'], [])
+        book.worksheet.side_effect = gspread.exceptions.WorksheetNotFound('Player_Stats')
+        self.assertTrue(read('Player_Stats', ['PLAYER_ID'], []).empty)
+
     def test_quota_abort_marks_publication_failed_and_exits_nonzero(self):
         tree=ast.parse((ROOT/'NBAEnginev5-4.py').read_text())
         fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='check_quota_or_abort')

@@ -62,7 +62,7 @@ def assess(history, context, day, now, sport):
             comparable.append(row)
         if len(comparable) >= 8:
             rows = comparable
-            baseline_since = rows[-1]['date']
+            baseline_since = str(rows[-1]['date'])[:10]
             context_note = 'Same role and teammate availability across the comparison games'
         else:
             unknown.append('Need eight consecutive games with sourced comparable role and teammate context')

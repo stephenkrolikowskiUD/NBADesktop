@@ -583,9 +583,9 @@ def normalize_game_date(val):
 def load_existing_player_logs(sheet, keep_cols, numeric_cols):
     try:
         ws = sh.worksheet(sheet)
-        rows = ws.get_all_records()
-    except Exception:
+    except gspread.exceptions.WorksheetNotFound:
         return pd.DataFrame(columns=keep_cols)
+    rows = ws.get_all_records()
     if not rows:
         return pd.DataFrame(columns=keep_cols)
     df = pd.DataFrame(rows)
@@ -2551,14 +2551,14 @@ if not df_picks.empty:
         raise
 
 try:
-    from nba_minutes_challenger import capture, merge_history
+    from nba_minutes_challenger import capture, append_history
     shadow_rows = capture({**audit_payload, 'captured_at': datetime.now(pytz.UTC).isoformat()})
     if shadow_rows:
         try:
-            shadow_existing = sh.worksheet('Minutes_Shadow_History').get_all_records()
+            shadow_ws = sh.worksheet('Minutes_Shadow_History')
         except gspread.exceptions.WorksheetNotFound:
-            shadow_existing = []
-        safe_upload('Minutes_Shadow_History', pd.DataFrame(merge_history(shadow_existing, shadow_rows)))
+            shadow_ws = sh.add_worksheet(title='Minutes_Shadow_History', rows=1000, cols=50)
+        append_history(shadow_ws, shadow_rows, NBA_SEASON, clean_cell)
         safe_upload('Minutes_Shadow_Current', pd.DataFrame(shadow_rows))
 except Exception as error:
     print(f'WARNING: observation-only minutes study not saved: {error}')

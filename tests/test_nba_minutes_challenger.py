@@ -1,7 +1,8 @@
 import copy
 import unittest
 
-from nba_minutes_challenger import capture, merge_history, report
+from unittest.mock import Mock
+from nba_minutes_challenger import append_history, capture, merge_history, report
 
 
 class MinutesStudyTests(unittest.TestCase):
@@ -39,6 +40,26 @@ class MinutesStudyTests(unittest.TestCase):
         p['candidates'][0]['history'] = p['candidates'][0]['history'][:4]
         p['candidates'][0]['history'].append(dict(p['candidates'][0]['history'][0], GAME_DATE='2026-12-06'))
         self.assertEqual(capture(p), [])
+
+    def test_append_never_restamps_or_collapses_history(self):
+        ws = Mock(col_count=50)
+        values = []
+        ws.get_all_values.return_value = values
+        ws.update.side_effect = lambda **kw: values.extend(kw['values'])
+        ws.append_rows.side_effect = lambda rows, **kw: values.extend(rows)
+        row = capture(self.payload())[0]
+        refresh = dict(row, RUN_ID='two', EXPECTED_MIN=33)
+        for observation in [row, refresh, dict(refresh, EXPECTED_MIN=99)]:
+            append_history(ws, [observation], '2026-27', lambda v: v)
+        saved = [dict(zip(values[0], data)) for data in values[1:]]
+        self.assertEqual([(r['RUN_ID'], r['EXPECTED_MIN']) for r in saved], [('one', 30), ('two', 33)])
+        ws.update.assert_called_once()
+        legacy = [row, dict(row, CAPTURED_AT='2026-12-06T16:00:00Z')]
+        self.assertEqual(len(merge_history(legacy, [dict(row, DATE='2026-12-07')])), 3)
+        ws.get_all_values.side_effect = RuntimeError('unavailable')
+        with self.assertRaises(RuntimeError):
+            append_history(ws, [row], '2026-27', str)
+        self.assertEqual(ws.append_rows.call_count, 2)
 
     def test_immutable_deduplicated_and_graded(self):
         row = capture(self.payload())[0]
