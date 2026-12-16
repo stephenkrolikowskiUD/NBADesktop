@@ -24,7 +24,7 @@ from nba_security import redact, register_secret, safe_print as print
 from nba_markets import is_pregame, fetch_batch
 import nba_sources
 import nba_injuries
-from nba_readiness import side_estimates, qualify_model_picks, cap_qualified_picks
+from nba_readiness import side_estimates, qualify_model_picks, cap_qualified_picks, performance_eligibility
 from nba_role_audit import ROLE_FIELDS, role_context, write_snapshot, workload_context
 from workload_policy import FIELDS as WORKLOAD_FIELDS
 from nba_readiness import season_for_date, event_is_on_date, validate_market_picks, replace_sheet_values, select_analysis_history, finite_odds_probability, non_push_rate, selection_key, is_actionable_player, dashboard_stats, PERFORMANCE_POLICY, resolve_slate, slate_market_events, gemini_billing_exhausted
@@ -2214,14 +2214,12 @@ IMPORTANT: Return ONLY the JSON array. No markdown, no preamble."""
         print(f" - picks before post-filter: {bf}")
         print(f" - picks after post-filter: {len(df_picks)}")
         df_picks = pd.DataFrame(validate_market_picks(
-            df_picks.to_dict('records'), df_props.to_dict('records'), normalizePlayerName))
+            df_picks.to_dict('records'), df_props.to_dict('records'), normalizePlayerName,
+            now=datetime.now(pytz.UTC), slate_date=today_str))
         df_picks = pd.DataFrame(qualify_model_picks(
             df_picks.to_dict('records'), model_evidence, normalizePlayerName, workload_evidence))
         if not df_picks.empty:
             df_picks['rank'] = range(1, len(df_picks) + 1)
-        if not df_picks.empty:
-            starts = pd.to_datetime(df_picks['COMMENCE_TIME'], utc=True, errors='coerce')
-            df_picks = df_picks[starts.notna() & (starts > pd.Timestamp.now(tz='UTC'))].copy()
         qualified_count = len(df_picks)
         if audit_directory:
             write_snapshot(os.path.join(audit_directory, 'qualified.json.gz'), {
@@ -2518,6 +2516,12 @@ safe_upload('Prop_EV', df_ev)
 safe_upload('Under_Research', pd.DataFrame(under_research, columns=[
     'PLAYER_NAME', 'METRIC', 'LINE', 'SIDE', 'RECOMMENDATION_STATUS', 'MODEL_EV_PCT'] + WORKLOAD_FIELDS))
 safe_upload('Line_Movers', df_movers)
+
+if not df_picks.empty:
+    # Uploading the other tabs can cross a tipoff or a quote expiry.
+    df_picks['PUBLISHED_AT_UTC'] = datetime.now(pytz.UTC).isoformat()
+    df_picks = df_picks[df_picks.apply(lambda r: performance_eligibility(r, NBA_SEASON)[0], axis=1)].copy()
+    df_picks['rank'] = range(1, len(df_picks) + 1)
 
 if not df_picks.empty:
     try:

@@ -130,7 +130,14 @@ class SafetyTests(unittest.TestCase):
         market = {'PLAYER_NAME':'Player','METRIC':'PTS','DK_LINE':20.5,'OVER_ODDS':-110,'UNDER_ODDS':None}
         good = {'player':'Player','prop_type':'PTS','line':20.5,'lean':'OVER'}
         picks = [good, {**good,'line':21.5}, {**good,'line':None}, {**good,'lean':'UNDER'}, {**good,'player':'Invented'}]
-        self.assertEqual(len(validate_market_picks(picks,[market],str.lower)),1)
+        market.update(BOOK='dk', EVENT_ID='event', COMMENCE_TIME='2026-11-03T23:00:00Z')
+        def valid(quote):
+            return validate_market_picks(picks,[dict(market, QUOTE_TIME=quote)],str.lower,
+                                         now=datetime.fromisoformat('2026-11-03T20:00:00+00:00'),
+                                         slate_date='2026-11-03')
+        self.assertEqual(len(valid('2026-11-03T16:00:00Z')),1)
+        for quote in ('2026-11-03T14:00:00Z', '2026-11-03T20:00:01Z', '', '2026-11-03T19:00:00'):
+            self.assertFalse(valid(quote))
     def test_failed_write_preserves_old_rows(self):
         ws=Sheet([['old'],['keep']],fail=True)
         with self.assertRaises(RuntimeError): replace_sheet_values(ws,[['new']])
@@ -179,7 +186,8 @@ class EngineTests(unittest.TestCase):
                 if '/events/failed/' in url:
                     import requests
                     raise requests.Timeout('failed request?apiKey=private-fixture-key')
-                markets=[{'key':'player_assists' if prop_type=='AST' else 'player_points','outcomes':[
+                markets=[{'last_update':datetime.now(ZoneInfo('UTC')).isoformat(),
+                          'key':'player_assists' if prop_type=='AST' else 'player_points','outcomes':[
                     {'description':'Example Player','name':'Over','point':market_line,'price':-110},
                     {'description':'Example Player','name':'Under','point':market_line,'price':-110}]}] if ai and not empty_props else []
                 return Response([] if '/events/' not in url else {'bookmakers':[{'key':'draftkings','markets':markets}]})

@@ -115,7 +115,7 @@ function seed(status='READY'){
     NBA_Status:[{...base,STATUS:status}],
     Tonights_Opponent:[{...player}],
     Dashboard_Player_Stats:[{...player,GAME_DATE:today,PTS:20,MIN:30},{...player,SEASON:'2025-26',GAME_DATE:'2026-04-20',PTS:99}],
-    DK_Player_Props:[{...player,METRIC:'PTS',DK_LINE:20.5,OVER_ODDS:-110}],
+    DK_Player_Props:[{...player,METRIC:'PTS',DK_LINE:20.5,OVER_ODDS:-110,QUOTE_TIME:new Date().toISOString()}],
     Daily_Picks:[{DATE:'2026-04-20',player:player.PLAYER_NAME,prop_type:'PTS',line:20.5,lean:'OVER'}],
   };
 }

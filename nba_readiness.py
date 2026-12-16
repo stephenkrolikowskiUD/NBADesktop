@@ -82,7 +82,8 @@ def performance_eligibility(row, season):
         return False, 'event date mismatch'
     if str(row.get('MARKET_VALIDATED','')).lower() not in {'true','1'}:
         return False, 'market not validated'
-    if not row.get('BOOK') or not row.get('EVENT_ID') or finite_odds_probability(row.get('ODDS')) is None:
+    if (any(str(row.get(k, '')).strip().lower() in ('', 'none', 'nan', 'null') for k in ('BOOK', 'EVENT_ID'))
+            or finite_odds_probability(row.get('ODDS')) is None):
         return False, 'missing market identity or valid odds'
     try:
         quote,published,start=[datetime.fromisoformat(str(row.get(field,'')).replace('Z','+00:00')) for field in ['QUOTE_TIME','PUBLISHED_AT_UTC','COMMENCE_TIME']]
@@ -115,7 +116,7 @@ def dashboard_stats(history, tonight):
     return frame.loc[keep,columns].copy()
 
 
-def validate_market_picks(picks, props, normalize_name):
+def validate_market_picks(picks, props, normalize_name, *, now, slate_date):
     """Only real, priced markets can become published picks; never invent a line."""
     markets = {}
     for prop in props:
@@ -136,7 +137,11 @@ def validate_market_picks(picks, props, normalize_name):
             odds = float(market.get(f'{lean}_ODDS'))
             if not math.isfinite(odds) or abs(odds) < 100:
                 continue
-            valid.append({**pick, 'line': line, 'lean': lean, 'BOOK': market.get('BOOK', 'draftkings'), 'ODDS': odds, **{k:market.get(k,'') for k in ['EVENT_ID','COMMENCE_TIME','QUOTE_TIME']}})
+            candidate = {**pick, 'line': line, 'lean': lean, 'BOOK': market.get('BOOK'), 'ODDS': odds,
+                         **{k: market.get(k, '') for k in ('EVENT_ID', 'COMMENCE_TIME', 'QUOTE_TIME')}}
+            proposed = dict(candidate, DATE=slate_date, MARKET_VALIDATED=True, PUBLISHED_AT_UTC=now.isoformat())
+            if performance_eligibility(proposed, season_for_date(slate_date))[0]:
+                valid.append(candidate)
         except (ValueError, TypeError):
             continue
     return valid
@@ -266,16 +271,18 @@ def qualify_model_picks(picks, evidence, normalize_name, workloads=None):
 
 def cap_qualified_picks(picks, normalize_name):
     """Apply existing diversity rules only to qualified, EV-ranked candidates."""
-    ranked = sorted(picks, key=lambda row: row['MODEL_EV_PCT'], reverse=True)
-    players_with_pr = {normalize_name(r['player']) for r in ranked if r['prop_type'] == 'PR'}
+    ranked = sorted((p for p in picks if p.get('RECOMMENDATION_STATUS') != 'RESEARCH_ONLY'
+                     and (p.get('lean') != 'UNDER' or p.get('WORKLOAD_STATUS') == 'STABLE')),
+                    key=lambda row: row['MODEL_EV_PCT'], reverse=True)
+    metric_limit = 3
+    selected_pr = [p for p in ranked if p['prop_type'] == 'PR'][:metric_limit]
+    players_with_pr = {normalize_name(r['player']) for r in selected_pr}
     counts, kept = {}, []
     for row in ranked:
-        if row.get('lean') == 'UNDER' and (row.get('WORKLOAD_STATUS') != 'STABLE' or row.get('RECOMMENDATION_STATUS') == 'RESEARCH_ONLY'):
-            continue
         metric = row['prop_type']
         if metric == 'PRA' and normalize_name(row['player']) in players_with_pr:
             continue
-        if counts.get(metric, 0) >= 3:
+        if counts.get(metric, 0) >= metric_limit:
             continue
         kept.append(row)
         counts[metric] = counts.get(metric, 0) + 1

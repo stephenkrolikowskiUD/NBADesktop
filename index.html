@@ -784,6 +784,13 @@ function workloadResearchHTML(){
     return '<p><strong>'+esc(p.PLAYER_NAME)+' · UNDER '+esc(p.DK_LINE)+' '+esc(p.METRIC)+'</strong><br>'+esc(reason)+'</p>';
   }).join('')+(rows.length>40?'<p>Showing the first 40 markets. All affected lowers remain research-only.</p>':'')+'</details>';
 }
+function actionableMarket(name,quote){
+  const now=Date.now(),start=getLockInfo(name).startMs;
+  const updated=parseStartMs(quote);
+  return playerAvailability(name)==="AVAILABLE"&&Number.isFinite(start)&&start>now
+    &&(quote instanceof Date||/(Z|[+-]\d{2}:\d{2})$/i.test(String(quote)))
+    &&Number.isFinite(updated)&&updated<=now&&now-updated<=4*3600000;
+}
 function getBestBets(){
   return getMemo("bestBets",()=>{if(!st.props.length||!st.playerStats.length)return[];const bets=[];const tSet=new Set(st.tonight.map(p=>normalizePlayerName(p.PLAYER_NAME)).filter(Boolean));
   for(const p of st.props){const name=cleanName(p.PLAYER_NAME),nameKey=normalizePlayerName(p.PLAYER_NAME);if(!name||!nameKey||!tSet.has(nameKey)||playerAvailability(name)!=="AVAILABLE")continue;const metric=p.METRIC;const line=parseFloat(p.DK_LINE);if(isNaN(line))continue;
@@ -806,8 +813,8 @@ function getBestBets(){
     if(!workloadAllowsSide(name,lean))continue;
     const estimate=estimates[lean];edge=estimate.edge/100;odds=lean==='OVER'?overO:underO;ip=lean==='OVER'?oIP:uIP;hitRate=lean==='OVER'?hr.overRate:hr.underRate;
     bets.push({book:p.BOOK||"draftkings",name,metric,line,lean,edge,odds,impliedProb:ip,hitRate,hits:lean==="OVER"?hr.over:hr.under,total:hr.nonPush,team:pT.TEAM_ABBREVIATION||"",opp:pT.TONIGHT_OPP||"",dkLine:p.DK_LINE,overOdds:p.OVER_ODDS,underOdds:p.UNDER_ODDS,prop:p,returning:flags.returning,limitedSample:flags.limited,spread,gameTotal,gameKey,blowoutRisk:spread>10});
-    Object.assign(bets[bets.length-1],{modelEV:estimate.ev,modelProbability:estimate.probability,modelPolicy:'nba-symmetric-market-prior-v1'});
-  }bets.sort((a,b)=>b.modelEV-a.modelEV);return bets;}).filter(b=>workloadAllowsSide(b.name,b.lean));
+    Object.assign(bets[bets.length-1],{quote:p.QUOTE_TIME,modelEV:estimate.ev,modelProbability:estimate.probability,modelPolicy:'nba-symmetric-market-prior-v1'});
+  }bets.sort((a,b)=>b.modelEV-a.modelEV);return bets;}).filter(b=>actionableMarket(b.name,b.quote)&&workloadAllowsSide(b.name,b.lean));
 }
 
 // ═══ SMART SLIPS ═══
@@ -957,6 +964,7 @@ function getStatParlayBoard(stat){
   for(const p of st.props){
     const name=p.PLAYER_NAME,nameKey=normalizePlayerName(p.PLAYER_NAME);if(!name||!nameKey||!tSet.has(nameKey))continue;
     if(normalizePropName(p.METRIC)!==normalizePropName(stat))continue;
+    if(impliedProb(p.OVER_ODDS)===null)continue;
     const dkLine=parseFloat(p.DK_LINE);if(isNaN(dkLine))continue;
     const overOdds=parseInt(p.OVER_ODDS),underOdds=parseInt(p.UNDER_ODDS);
     const logs=getPlayerLogs(name);if(logs.length<3)continue;const most=logs[0]||{};
@@ -974,9 +982,9 @@ function getStatParlayBoard(stat){
     const oppPace=toNum(pT.OPP_PACE);if(oppPace>=100)matchupScore+=2;else if(oppPace>=98)matchupScore+=1;
     const gt=toNum(pT.GAME_TOTAL);if(gt>=230)matchupScore+=2;
     const score=hitRate*40+Math.max(edge,0)*30+matchupScore*3+(l5Avg>seasAvg?5:0);
-    rows.push({name,team:pT.TEAM_ABBREVIATION||"",opp:pT.TONIGHT_OPP||"",stat,dkLine,overOdds,underOdds,hitRate,hitsOver,total:logs.length,edge,seasAvg,l5Avg,matchupScore,score});
+    rows.push({name,quote:p.QUOTE_TIME,team:pT.TEAM_ABBREVIATION||"",opp:pT.TONIGHT_OPP||"",stat,dkLine,overOdds,underOdds,hitRate,hitsOver,total:logs.length,edge,seasAvg,l5Avg,matchupScore,score});
   }
-  rows.sort((a,b)=>b.score-a.score);return rows;});
+  rows.sort((a,b)=>b.score-a.score);return rows;}).filter(row=>actionableMarket(row.name,row.quote));
 }
 function getStatParlayCombos(board,legs){
   if(board.length<legs)return[];const combos=[];const pool=board.slice(0,legs<=2?12:15);
@@ -1198,7 +1206,7 @@ function buildCandidatePool(gameId){
   entryLatestPicks().forEach(pick=>{
     if(!playerNames.has(normalizePlayerName(pick.player)))return;
     const prop=entryFindProp(pick.player,pick.prop_type,pick.line);
-    if(!prop)return;
+    if(!prop||!actionableMarket(pick.player,prop.QUOTE_TIME))return;
     const lean=String(pick.lean||'').toUpperCase();
     if(!['OVER','UNDER'].includes(lean)||!workloadAllowsSide(pick.player,lean))return;
     const odds=lean==='OVER'?prop.OVER_ODDS:prop.UNDER_ODDS;
@@ -1209,6 +1217,7 @@ function buildCandidatePool(gameId){
   });
   (st.props||[]).forEach(prop=>{
     if(!playerNames.has(normalizePlayerName(prop.PLAYER_NAME))||!Number.isFinite(Number(prop.DK_LINE))||prop.DK_LINE==='')return;
+    if(!actionableMarket(prop.PLAYER_NAME,prop.QUOTE_TIME))return;
     ['OVER','UNDER'].forEach(lean=>{
       if(!workloadAllowsSide(prop.PLAYER_NAME,lean))return;
       const odds=lean==='OVER'?prop.OVER_ODDS:prop.UNDER_ODDS;

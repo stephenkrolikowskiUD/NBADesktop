@@ -4,6 +4,18 @@ from nba_role_audit import workload_context
 from nba_readiness import qualify_model_picks, cap_qualified_picks
 
 
+class DiversityTests(unittest.TestCase):
+    def test_blocked_pr_does_not_suppress_pra(self):
+        over = dict(player='Example', prop_type='PRA', lean='OVER', MODEL_EV_PCT=9)
+        lower = dict(over, prop_type='PR', lean='UNDER', MODEL_EV_PCT=12,
+                     RECOMMENDATION_STATUS='RESEARCH_ONLY', WORKLOAD_STATUS='UNKNOWN')
+        self.assertEqual(cap_qualified_picks([lower, over], str), [over])
+        lower.update(RECOMMENDATION_STATUS='ELIGIBLE', WORKLOAD_STATUS='STABLE')
+        self.assertEqual(cap_qualified_picks([lower, over], str), [lower])
+        ahead = [dict(lower, player=str(i), MODEL_EV_PCT=15) for i in range(3)]
+        self.assertEqual(cap_qualified_picks(ahead + [lower, over], str), ahead + [over])
+
+
 class NBAWorkloadIntegration(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 11, 30, 15, tzinfo=timezone.utc)

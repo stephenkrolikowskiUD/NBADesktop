@@ -17,7 +17,7 @@ st.tonight=[{SLATE_DATE:date,PLAYER_NAME:'Alpha',TEAM_ABBREVIATION:'LAL',TONIGHT
 st.aiPicks=[{DATE:date,player:'Alpha',prop_type:'PTS',line:20.5,lean:'OVER'},
 {DATE:date,player:'Beta',prop_type:'PTS',line:20.5,lean:'OVER'},
 {DATE:'2000-01-01',player:'Alpha',prop_type:'PTS',line:19.5,lean:'OVER'}];
-st.props=[{PLAYER_NAME:'Alpha',METRIC:'PTS',DK_LINE:20.5,OVER_ODDS:-110,UNDER_ODDS:-110}];
+st.props=[{PLAYER_NAME:'Alpha',METRIC:'PTS',DK_LINE:20.5,OVER_ODDS:-110,UNDER_ODDS:-110,QUOTE_TIME:new Date().toISOString()}];
 getSmartSlips=()=>({legs:[{name:'Alpha',metric:'PTS',dkLine:20.5,lean:'OVER'}]});
 getHeaters=()=>[{name:'Alpha',total:10,hitRate3:.5}];
 getDueBoard=()=>[];
@@ -29,6 +29,16 @@ assert.equal(run("gamePageData('LAL|NYK').selections.length"),1);
 assert.equal(run("gamePageData('LAL|NYK').selections[0].sources.join(',')"),'Picks,Entry research');
 assert.equal(run("gamePageData('LAL|NYK').signals.length"),2);
 assert.equal(run("gamePageData('LAL|NYK').candidates.length"),2);
+run("st.playerStats=Array.from({length:5},()=>({PLAYER_NAME:'Alpha',PTS:23}));st.dataVersion++");
+assert.equal(run("getStatParlayBoard('PTS').length"),1);
+run("st.tonight[0].STATUS='OUT'");
+assert.equal(run("getStatParlayBoard('PTS').length"),0);
+run("st.tonight[0].STATUS='AVAILABLE';st.tonight[0].COMMENCE_TIME=new Date(Date.now()-1000).toISOString()");
+assert.equal(run("getStatParlayBoard('PTS').length"),0);
+run("st.tonight[0].COMMENCE_TIME=future;st.props[0].QUOTE_TIME=new Date(Date.now()-5*3600000).toISOString();st.dataVersion++");
+assert.equal(run("getStatParlayBoard('PTS').length"),0);
+assert.equal(run("gamePageData('LAL|NYK').candidates.length"),0);
+run("st.props[0].QUOTE_TIME=new Date().toISOString();st.playerStats=[];st.dataVersion++");
 run("st.tonight[0].WORKLOAD_BASELINE_SINCE='2026-11-15'");
 assert.equal(run("workloadLogs('Alpha',[{GAME_DATE:'2026-11-01'},{GAME_DATE:'2026-11-20'}]).length"),1,'ranking excludes old role games');
 run("delete st.tonight[0].WORKLOAD_BASELINE_SINCE");
