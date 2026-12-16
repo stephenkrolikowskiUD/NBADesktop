@@ -19,6 +19,7 @@ from run_logger import RunLogger
 from publication_ledger import annotate
 from nba_security import safe_print as print
 import nba_sources
+from nba_inactive import inactive_source
 from nba_readiness import box_metrics, backup_values, performance_eligibility, season_for_date, selection_key, replace_sheet_values, PERFORMANCE_POLICY
 
 def get_gspread_client():
@@ -642,6 +643,15 @@ for idx, pick in ungraded.iterrows():
 
     # Row in the sheet (1-indexed, +1 for header)
     sheet_row = int(idx) + 2  # idx is 0-based from data rows, +1 for header, +1 for 1-index
+
+    source = inactive_source(pick)
+    if source and not str(pick.get('HIT') or '').strip():
+        if box is not None and not box.get('DNP'):
+            runlog.warn(f'Conflicting participation evidence: {player} {date}')
+            not_found += 1
+            continue
+        print(f'   Verified inactive: {player} {date} ({source})')
+        box = {'DNP': True}
 
     if box is None:
         not_found += 1
