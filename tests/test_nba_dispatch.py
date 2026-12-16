@@ -99,6 +99,64 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(logger.publication_run_id, 'abc')
         with self.assertRaises(RuntimeError): verify_publication(book, logger, '2026-11-11', 'old', 'READY')
 
+    @patch('run_logger.time.sleep')
+    def test_grader_timeout_after_append_verifies_without_duplicate(self, sleep):
+        book = Mock()
+        ws = book.worksheet.return_value
+        headers = ['custom'] + list(reversed(RunLogger.HEADERS))
+        ws.row_values.return_value = headers
+        rows = [headers]
+        ws.get_all_values.side_effect = lambda: rows
+        def committed(row, **kwargs):
+            rows.append(list(map(str, row)))
+            raise TimeoutError('response lost')
+        ws.append_row.side_effect = committed
+        logger = RunLogger(None, 'fixture', 'NBA', 'grader')
+        logger.not_found_count = 5
+        logger.warn('Missing boxes')
+        logger.finish_grader(book)
+        sleep.assert_called_once()
+        ws.append_row.assert_called_once()
+        self.assertEqual(rows[1][headers.index('status')], 'WARN')
+        self.assertEqual(rows[1][headers.index('not_found_count')], '5')
+
+    @patch('run_logger.time.sleep')
+    def test_grader_failed_read_never_appends_blindly(self, sleep):
+        book = Mock()
+        ws = book.worksheet.return_value
+        ws.row_values.return_value = RunLogger.HEADERS
+        ws.get_all_values.side_effect = TimeoutError('read failed')
+        with self.assertRaisesRegex(RuntimeError, 'Could not verify'):
+            RunLogger(None, 'fixture', 'NBA', 'grader').finish_grader(book)
+        self.assertEqual(sleep.call_count, 3)
+        ws.append_row.assert_not_called()
+
+    @patch('run_logger.time.sleep')
+    def test_grader_acknowledged_append_retries_read_only(self, sleep):
+        book = Mock()
+        ws = book.worksheet.return_value
+        ws.row_values.return_value = RunLogger.HEADERS
+        ws.get_all_values.return_value = [RunLogger.HEADERS]
+        with self.assertRaisesRegex(RuntimeError, 'Could not verify'):
+            RunLogger(None, 'fixture', 'NBA', 'grader').finish_grader(book)
+        ws.append_row.assert_called_once()
+        self.assertEqual(sleep.call_count, 3)
+
+    @patch('run_logger.time.sleep')
+    def test_grader_requires_recorded_counts(self, sleep):
+        book = Mock()
+        ws = book.worksheet.return_value
+        ws.row_values.return_value = RunLogger.HEADERS
+        rows = [RunLogger.HEADERS]
+        ws.get_all_values.side_effect = lambda: rows
+        def corrupted(row, **kwargs):
+            row[RunLogger.HEADERS.index('picks_graded')] = 999
+            rows.append(list(map(str, row)))
+        ws.append_row.side_effect = corrupted
+        with self.assertRaisesRegex(RuntimeError, 'Could not verify'):
+            RunLogger(None, 'fixture', 'NBA', 'grader').finish_grader(book)
+        ws.append_row.assert_called_once()
+
     def test_log_mapping_and_skip(self):
         ws = Mock()
         ws.col_count = 40

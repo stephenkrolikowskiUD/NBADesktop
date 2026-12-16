@@ -168,6 +168,9 @@ class GraderIntegrationTests(unittest.TestCase):
             stack.enter_context(patch.dict(os.environ,{'GOOGLE_SERVICE_ACCOUNT_JSON':'{}','NBA_BACKUP_DIR':backup}))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             runpy.run_path(str(ROOT/'NBAGrader5-4.py'))
+            log = book.tabs['Run_Log'].rows
+            self.assertEqual(len(log), 2)
+            self.assertEqual(dict(zip(*log))['kind'], 'grader')
         return dict(zip(ws.rows[0],ws.rows[1]))
     def test_played_final(self):
         row={'PLAYER_NAME':'BOS Player 0','PTS':20,'REB':10,'AST':10,'STL':1,'BLK':1,'TOV':2,'FG3M':2,'MIN':30,'DNP':False}

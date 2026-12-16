@@ -740,6 +740,7 @@ try:
 except gspread.exceptions.WorksheetNotFound:
     print('Minutes shadow study has not captured a slate yet.')
 except Exception as error:
+    runlog.warn(f'Minutes report failed: {type(error).__name__}')
     print(f'WARNING: observation-only minutes report failed: {error}')
 
 print("\n📊 Cumulative Record (all graded picks):")
@@ -831,4 +832,8 @@ if 'HIT' in df_all.columns:
     print_winning_combo_tracker(df_all, dates_to_grade)
     run_pick_performance_section(df_all, 'NBA')
 
+# Keep the exit handler for earlier crashes only. A failed verification must
+# stop the workflow, not trigger another blind append during shutdown.
+atexit.unregister(runlog.finalize_and_write)
+runlog.finish_grader(sh)
 print("\n🎯 Done! Run this every morning after games.")
