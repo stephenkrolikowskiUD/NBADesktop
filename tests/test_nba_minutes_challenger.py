@@ -61,6 +61,24 @@ class MinutesStudyTests(unittest.TestCase):
             append_history(ws, [row], '2026-27', str)
         self.assertEqual(ws.append_rows.call_count, 2)
 
+    def test_decimal_ids_join_deduplicate_and_preserve_identity_guards(self):
+        row = dict(capture(self.payload())[0], PLAYER_ID='203932.0')
+        refresh = dict(row, PLAYER_ID=203932, CAPTURED_AT='2026-12-06T16:00:00Z')
+        self.assertEqual(merge_history([row], [refresh]), [row])
+        log = dict(PLAYER_ID=203932, GAME_DATE=row['DATE'], TEAM_ABBREVIATION='BOS',
+                   GAME_OPP='NYK', MIN=28, PTS=18)
+        results, summary = report([refresh, row], [log], '2026-12-07')
+        self.assertEqual(summary[0]['OBSERVED'], 1)
+        self.assertEqual(results[0]['MIN_ERROR'], -2)
+        self.assertEqual(results[0]['NET_UNITS'], -1)
+        self.assertEqual(results[0]['CAPTURED_AT'], row['CAPTURED_AT'])
+        for changes in [dict(PLAYER_ID=-203932), dict(PLAYER_ID=203932.5),
+                        dict(GAME_OPP='LAL'), dict(TEAM_ABBREVIATION='LAL'), dict(MIN=0)]:
+            result, _ = report([row], [dict(log, **changes)], '2026-12-07')
+            self.assertEqual(result[0]['STATUS'], 'PENDING_OR_MISSING')
+        result, _ = report([dict(row, PLAYER_ID='')], [dict(log, PLAYER_ID='')], '2026-12-07')
+        self.assertEqual(result[0]['NET_UNITS'], '')
+
     def test_immutable_deduplicated_and_graded(self):
         row = capture(self.payload())[0]
         changed = dict(row, EXPECTED_MIN=99)

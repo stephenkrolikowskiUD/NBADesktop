@@ -274,10 +274,61 @@ function seed(status='READY'){
   api.getState().activeTab='picks';api.getState().picksView='ai';api.render();assert.match(app.innerHTML,/LOCKED/);
   fixtures.Tonights_Opponent[0].COMMENCE_TIME=future;fixtures.DK_Player_Props[0].OVER_ODDS=50;
   await api.loadAllData();assert.equal(api.buildCandidatePool('LAL|NYK').candidates.length,0,'invalid odds must be excluded');
+  // Engine lists must work without a matching research market and must not borrow its price.
+  seed('DEGRADED');
+  const runId='verified-run';
+  fixtures.NBA_Status[0].RUN_ID=runId;
+  const roster=['One','Two','Three','Four'].map((name,i)=>({...player,PLAYER_NAME:name,
+    RUN_ID:runId,COMMENCE_TIME:future,CURRENT_TEAM:i<2?'LAL':'NYK',TEAM_ABBREVIATION:i<2?'LAL':'NYK',
+    TONIGHT_OPP:i<2?'NYK':'LAL'}));
+  fixtures.Tonights_Opponent=roster;
+  fixtures.Dashboard_Player_Stats.forEach(r=>r.RUN_ID=runId);
+  fixtures.DK_Player_Props=[{...roster[0],METRIC:'PTS',DK_LINE:30.5,OVER_ODDS:155,QUOTE_TIME:stamp},
+    {...roster[3],METRIC:'PTS',DK_LINE:22.5,OVER_ODDS:105,QUOTE_TIME:stamp}];
+  const published=roster.map((r,i)=>({DATE:today,RUN_ID:runId,player:r.PLAYER_NAME,team:r.CURRENT_TEAM,
+    opponent:r.TONIGHT_OPP,prop_type:'PTS',lean:'OVER',line:20.5,rank:i+1,BOOK:'fanduel',ODDS:-112,
+    EVENT_ID:'game',PUBLICATION_ID:'pick-'+i,RECOMMENDATION_STATUS:'ELIGIBLE',MARKET_VALIDATED:true,
+    COMMENCE_TIME:future,QUOTE_TIME:stamp,MODEL_EV_PCT:8}));
+  fixtures.Daily_Picks=[published[2],published[0],published[1],published[0],
+    {...published[3],RUN_ID:'previous-run'},{...published[3],RECOMMENDATION_STATUS:'RESEARCH_ONLY'}];
+  await api.loadAllData();
+  const state=api.getState(),slips=()=>vm.runInContext('getSmartSlips()',context);
+  assert.equal(state.error,null);
+  assert.equal(api.getBestBets().map(b=>b.rank).join(','),'1,2,3');
+  assert.equal(slips().slips3.length,1);
+  assert.equal(slips().slips4.length,0);
+  for(const leg of slips().slips3[0].legs){
+    assert.equal(leg.line,20.5);assert.equal(leg.odds,-112);assert.equal(leg.book,'fanduel');
+    assert.equal(leg.lean,'OVER');
+  }
+  Object.assign(state,{activeTab:'picks',picksView:'bets',slipLegs:'3'});
+  api.render();assert.match(app.innerHTML,/FD -112/);assert.doesNotMatch(app.innerHTML,/Players of the Day|Lowers: research only/);
+  state.picksView='slips';api.render();assert.match(app.innerHTML,/Rank sum: 6/);
+  const first=state.aiPicks[0];
+  for(const change of [{ODDS:50},{line:''},{BOOK:''},{lean:'UNDER'},{opponent:'BOS'},
+      {RECOMMENDATION_STATUS:'RESEARCH_ONLY'},{MARKET_VALIDATED:false},{RUN_ID:'stale'},
+      {DATE:'2026-01-01'},{QUOTE_TIME:new Date(Date.now()-5*3600000).toISOString()},
+      {COMMENCE_TIME:new Date(Date.now()-1000).toISOString()}]){
+    state.aiPicks[0]={...first,...change};
+    assert.equal(api.getBestBets().length,2,JSON.stringify(change));
+    assert.equal(slips().slips3.length,0);
+  }
+  state.aiPicks[0]=first;
+  state.tonight[0].STATUS='OUT';
+  assert.equal(slips().slips3.length,0);
+  state.tonight[0].STATUS='AVAILABLE';
+  Object.assign(state.tonight[0],{WORKLOAD_POLICY:'workload-stability-v2',WORKLOAD_STATUS:'STABLE',
+    WORKLOAD_DATE:today,WORKLOAD_CHECKED_AT:stamp,WORKLOAD_VALID_UNTIL:future});
+  state.aiPicks[0]={...first,lean:'UNDER'};
+  assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
+  state.aiPicks=[];
+  assert.equal(api.getBestBets().length,0);
+  api.render();assert.match(app.innerHTML,/No extra markets were added/);
+  state.picksView='bets';api.render();assert.match(app.innerHTML,/No open engine picks/);
   seed();fixtures.Daily_Picks=[{DATE:today,RUN_NUMBER:1,player:player.PLAYER_NAME,prop_type:'REB',line:4.5,lean:'OVER'},
     {DATE:today,RUN_NUMBER:2,player:player.PLAYER_NAME,prop_type:'PTS',line:20.5,lean:'OVER'}];
   await api.loadAllData();
-  vm.runInContext(`getBestBets=()=>[{name:'Example Player',metric:'REB',dkLine:4.5,lean:'OVER',edge:.1},{name:'Example Player',metric:'PTS',dkLine:20.5,lean:'OVER',edge:.1}];getStreaks=()=>[{player:'Example Player',stat:'PTS',streak:5},{player:'Example Player',stat:'REB',streak:5}];getDueBoard=()=>[];getHeaters=()=>[];resetDerived();`,context);
+  vm.runInContext(`getMarketResearch=()=>[{name:'Example Player',metric:'REB',dkLine:4.5,lean:'OVER',edge:.1},{name:'Example Player',metric:'PTS',dkLine:20.5,lean:'OVER',edge:.1}];getStreaks=()=>[{player:'Example Player',stat:'PTS',streak:5},{player:'Example Player',stat:'REB',streak:5}];getDueBoard=()=>[];getHeaters=()=>[];resetDerived();`,context);
   const board=api.getConvergenceBoard();assert.equal(board.length,1);assert.equal(board[0].sourceCount,3);
   assert.equal(api.aiAgreesWithBet({player:'Example Player',prop_type:'PTS',lean:'OVER',line:21.5},{name:'Example Player',metric:'PTS',lean:'OVER',dkLine:20.5}),false);
   assert.equal(fs.readFileSync('index.html','utf8'),html,'HTML and compatibility source must stay in sync');

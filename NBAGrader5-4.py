@@ -20,6 +20,7 @@ from publication_ledger import annotate
 from nba_security import safe_print as print
 import nba_sources
 from nba_inactive import inactive_source
+from nba_readiness import matchup_repairs
 from nba_readiness import box_metrics, backup_values, performance_eligibility, season_for_date, selection_key, replace_sheet_values, PERFORMANCE_POLICY
 
 def get_gspread_client():
@@ -699,6 +700,19 @@ for idx, pick in ungraded.iterrows():
     print(f"   {icon} {player} | {prop_type} {lean} {line} → Actual: {actual} → {hit_str}")
 
 # --- 6. BATCH UPDATE GOOGLE SHEETS ---
+player_logs = None
+try:
+    player_logs = sh.worksheet('Player_Stats').get_all_records()
+except Exception as error:
+    runlog.warn(f'Player log unavailable for matchup and minutes checks: {type(error).__name__}')
+
+if player_logs:
+    repairs = list(matchup_repairs(df_picks.to_dict('records'), player_logs, today_str, normalize_person_name))
+    for offset, changes in repairs:
+        for field, value in changes.items():
+            updates.append({'range': f'{col_letter(col_idx[field])}{offset + 2}', 'value': value})
+    print(f'Verified matchup label repairs: {len(repairs)} rows ({sum("opponent" in c for _, c in repairs)} opponents)')
+
 if updates:
     print(f"\n📤 Writing {len(updates)} cell updates to Google Sheets...")
     cells = [{'range': u['range'], 'values': [[u['value']]]} for u in updates]
@@ -739,11 +753,13 @@ try:
     from datetime import datetime as shadow_datetime
     from zoneinfo import ZoneInfo
     shadow_history = sh.worksheet('Minutes_Shadow_History').get_all_records()
-    shadow_logs = sh.worksheet('Player_Stats').get_all_records()
+    if not player_logs:
+        raise ValueError('No player logs; retaining previous minutes results')
     shadow_results, shadow_summary = minutes_shadow_report(
-        shadow_history, shadow_logs,
+        shadow_history, player_logs,
         shadow_datetime.now(ZoneInfo('America/New_York')).date().isoformat())
     if shadow_results:
+        print(f"Minutes study: {shadow_summary[0]['OBSERVED']}/{len(shadow_results)} observations graded")
         for tab, rows in [('Minutes_Shadow_Results', shadow_results), ('Minutes_Shadow_Summary', shadow_summary)]:
             if not pick_perf_safe_upload(sh, tab, pd.DataFrame(rows)):
                 raise RuntimeError('Could not publish ' + tab)

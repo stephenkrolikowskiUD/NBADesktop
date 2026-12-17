@@ -937,6 +937,8 @@ df_player_final['GAME_DATE'] = df_player_final['GAME_DATE'].dt.strftime('%Y-%m-%
 
 # --- 4.5 ACTIVE TONIGHT FILTER ---
 print("Fetching tonight's schedule...")
+from nba_readiness import scheduled_matchups
+game_by_team = scheduled_matchups(games_list)
 opp_map = {}
 for game in games_list:
     home = game['homeTeam']['teamTricode']
@@ -2238,7 +2240,10 @@ IMPORTANT: Return ONLY the JSON array. No markdown, no preamble."""
 
         tonight_by_name = {normalizePlayerName(r['PLAYER_NAME']): r for r in df_tonight_sheet.to_dict('records')}
         df_picks['team'] = df_picks['player'].map(lambda n: tonight_by_name.get(normalizePlayerName(n), {}).get('CURRENT_TEAM', ''))
-        df_picks['opponent'] = df_picks['player'].map(lambda n: tonight_by_name.get(normalizePlayerName(n), {}).get('TONIGHT_OPP', ''))
+        df_picks['opponent'] = df_picks['team'].map(opp_map)
+        df_picks['game'] = df_picks['team'].map(game_by_team)
+        if df_picks['game'].isna().any():
+            raise ValueError('Cannot verify selection team against the NBA slate')
         prior_names = set(history_metadata.loc[history_metadata['BASELINE_TYPE'] == 'PRIOR_SEASON', 'PLAYER_NAME'].map(normalizePlayerName))
         df_picks.loc[df_picks['player'].map(normalizePlayerName).isin(prior_names), 'confidence'] = 'LEAN'
         df_picks['DATE'] = today_str
@@ -2262,12 +2267,6 @@ IMPORTANT: Return ONLY the JSON array. No markdown, no preamble."""
         df_picks['CLV_LAST_UPDATE'] = timestamp_pst
         df_picks['DATA_SOURCE'] = 'props_validated' if len(prop_pool) > 0 else 'stats_fallback'
         df_picks['matchup'] = df_picks['game']
-        if 'opponent' not in df_picks.columns:
-            df_picks['opponent'] = ''
-        df_picks['opponent'] = df_picks.apply(
-            lambda r: next((part.strip() for part in re.split(r'\s+@\s+|\s+vs\.?\s+', str(r.get('game', ''))) if part.strip() and part.strip() != str(r.get('team', '')).strip()), r.get('opponent', '')),
-            axis=1
-        )
         df_picks['reasoning'] = df_picks['rationale']
         df_picks['source'] = df_picks['DATA_SOURCE']
         if 'CONSENSUS_COUNT' not in df_picks.columns:

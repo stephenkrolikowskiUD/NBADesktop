@@ -1,12 +1,20 @@
 """Prospective shadow study. Never returns candidates to the live selector."""
 from collections import defaultdict
 from datetime import datetime
+import re
 from statistics import mean, pstdev
 
 from nba_readiness import side_estimates
 from nba_role_audit import name, number
 
 POLICY = 'minutes-shadow-v1'
+
+
+def player_id(value):
+    # Sheets can read the same ID as 203932, 203932.0 or "203932.0".
+    # Negative IDs are ESPN fallbacks; never drop the sign or round a fraction.
+    match = re.fullmatch(r'(-?\d+)(?:\.0+)?', str(value).strip())
+    return str(int(match[1])) if match and int(match[1]) else ''
 
 
 def instant(value):
@@ -40,8 +48,8 @@ def capture(payload):
                     and row.get('SEASON') == context.get('ANALYSIS_SEASON')):
                 history.setdefault(date, row)
         rows = [history[k] for k in sorted(history, reverse=True)][:10]
-        ids = {str(r.get('PLAYER_ID', '')) for r in rows} - {''}
-        if len(rows) < 5 or len(ids) != 1 or not team or not opponent:
+        ids = {player_id(r.get('PLAYER_ID')) for r in rows}
+        if len(rows) < 5 or len(ids) != 1 or '' in ids or not team or not opponent:
             continue
         minutes = [float(r['MIN']) for r in rows]
         # Fixed heuristic, not fitted to outcomes or claimed as a calibrated interval.
@@ -84,7 +92,7 @@ def capture(payload):
 def merge_history(existing, incoming):
     """Keep first capture immutable, including on a repeated run."""
     def key(row):
-        return tuple(str(row.get(k, '')) for k in
+        return tuple(player_id(row.get(k)) if k == 'PLAYER_ID' else str(row.get(k, '')) for k in
                      ('POLICY', 'DATE', 'EVENT_ID', 'RUN_ID', 'PLAYER_ID', 'METRIC', 'BOOK'))
 
     # Older snapshots may share a restamped RUN_ID. Never collapse saved rows.
@@ -126,15 +134,18 @@ def report(history, logs, today):
         stamp, start, quote = (instant(row.get(k)) for k in ('CAPTURED_AT', 'COMMENCE_TIME', 'QUOTE_TIME'))
         if row.get('POLICY') != POLICY or not stamp or not start or not quote or not quote <= stamp < start:
             continue
-        key = tuple(str(row.get(k, '')) for k in ('DATE', 'PLAYER_ID', 'METRIC', 'EVENT_ID'))
+        identity = player_id(row.get('PLAYER_ID'))
+        key = (row['DATE'], identity or ('unknown', row.get('PLAYER')), row['METRIC'], row.get('EVENT_ID', ''))
         selected.setdefault(key, row)
     index = defaultdict(list)
     for log in logs:
-        index[(str(log.get('PLAYER_ID')), str(log.get('GAME_DATE'))[:10], log.get('TEAM_ABBREVIATION'))].append(log)
+        identity = player_id(log.get('PLAYER_ID'))
+        if identity:
+            index[(identity, str(log.get('GAME_DATE'))[:10], log.get('TEAM_ABBREVIATION'))].append(log)
     results = []
     for original in selected.values():
         row = dict(original, STATUS='PENDING_OR_MISSING', ACTUAL_MIN='', ACTUAL_STAT='', NET_UNITS='', MIN_ERROR='')
-        matches = [log for log in index[(str(row['PLAYER_ID']), row['DATE'], row['TEAM'])]
+        matches = [log for log in index[(player_id(row['PLAYER_ID']), row['DATE'], row['TEAM'])]
                    if log.get('GAME_OPP') == row['OPPONENT']]
         if row['DATE'] < today and len(matches) == 1:
             log = matches[0]

@@ -673,7 +673,7 @@ function evaluateFeed(rows,now=Date.now(),today=easternTodayISO()){
   const status=rows?.[0],slate=String(status?.SLATE_DATE||"");
   const offset=(Date.parse(slate+"T00:00:00Z")-Date.parse(today+"T00:00:00Z"))/86400000;
   if(!status||!/^\d{4}-\d{2}-\d{2}$/.test(slate)||!Number.isFinite(offset)||offset<0||offset>7)return {usable:false,text:"NBA feed is awaiting a verified current or upcoming slate. Previous slate hidden."};
-  const context={slateDate:slate,status:String(status.STATUS||'')};
+  const context={slateDate:slate,runId:status.RUN_ID,status:String(status.STATUS||'')};
   const rawStamp=String(status.UPDATED_AT_UTC||"");
   const stamp=/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(rawStamp)?Date.parse(rawStamp):NaN;
   if(!Number.isFinite(stamp)||stamp>now+5*60*1000)return {...context,usable:false,text:"NBA feed timestamp could not be verified. Run the engine to publish a dated snapshot."};
@@ -791,8 +791,8 @@ function actionableMarket(name,quote){
     &&(quote instanceof Date||/(Z|[+-]\d{2}:\d{2})$/i.test(String(quote)))
     &&Number.isFinite(updated)&&updated<=now&&now-updated<=4*3600000;
 }
-function getBestBets(){
-  return getMemo("bestBets",()=>{if(!st.props.length||!st.playerStats.length)return[];const bets=[];const tSet=new Set(st.tonight.map(p=>normalizePlayerName(p.PLAYER_NAME)).filter(Boolean));
+function getMarketResearch(){
+  return getMemo("marketResearch",()=>{if(!st.props.length||!st.playerStats.length)return[];const bets=[];const tSet=new Set(st.tonight.map(p=>normalizePlayerName(p.PLAYER_NAME)).filter(Boolean));
   for(const p of st.props){const name=cleanName(p.PLAYER_NAME),nameKey=normalizePlayerName(p.PLAYER_NAME);if(!name||!nameKey||!tSet.has(nameKey)||playerAvailability(name)!=="AVAILABLE")continue;const metric=p.METRIC;const line=parseFloat(p.DK_LINE);if(isNaN(line))continue;
     const MIN_LINES={STL:1.5,BLK:1.5,AST:2.5,TOV:1.5};if(MIN_LINES[metric]&&line<MIN_LINES[metric])continue;
     if(metric==="STL"||metric==="BLK")continue;
@@ -818,68 +818,72 @@ function getBestBets(){
 }
 
 // ═══ SMART SLIPS ═══
-function getConvictionLegs(){
-  const SLIP_WORTHY=new Set(["PTS","REB","AST","PRA","PR","PA","RA","FG3M","UD_FP","STOCKS"]);
-  const bets=getBestBets().filter(b=>b.edge>0&&!b.returning&&!getLockInfo(b.name).started).filter(b=>{
-    // Filter out junk props: low lines on peripheral stats
-    if(!SLIP_WORTHY.has(b.metric))return false;
-    // No "under 0.5" or "under 1.5" on non-counting stats — not real picks
-    if(b.lean==="UNDER"&&parseFloat(b.dkLine)<=1.5&&["STOCKS","FG3M"].includes(b.metric))return false;
-    // Minimum line thresholds for meaningful parlays
-    if(b.metric==="PTS"&&parseFloat(b.dkLine)<5)return false;
-    if(b.metric==="PRA"&&parseFloat(b.dkLine)<10)return false;
-    return true;
-  });if(!bets.length)return[];
-  const aiMap=new Map();st.aiPicks.forEach(pk=>{const key=normalizePlayerName(pk.player||pk.PLAYER||pk.Player||pk.PLAYER_NAME);if(key)aiMap.set(key,pk)});
-  const streakMap=new Map();try{st.streaks.forEach(s=>{streakMap.set(`${normalizePlayerName(s.player)}|${normalizePropName(s.stat)}`,s)})}catch(e){}
-  const legs=[];
-  for(const b of bets){
-    const ai=aiMap.get(normalizePlayerName(b.name));let aiAgrees=false;
-    let aiConflictLevel="",aiDisagreementText="";
-    if(ai){
-      const c=normalizeConfidence(ai.confidence);
-      const aiLean=normalizeLeanText(ai.lean);
-      const samePropType=normalizePropName(ai.prop_type)===normalizePropName(b.metric);
-      if(samePropType && aiLean && aiLean!==b.lean){
-        aiConflictLevel="strong";
-        aiDisagreementText=`AI says ${aiLean} ${ai.prop_type||b.metric}`;
-      }else if(aiLean && aiLean!==b.lean){
-        aiConflictLevel="soft";
-        aiDisagreementText=`AI leans ${aiLean} ${ai.prop_type||""}`.trim();
-      }else if(aiAgreesWithBet(ai,b)){aiAgrees=true}
-    }
-    const sk=streakMap.get(`${normalizePlayerName(b.name)}|${normalizePropName(b.metric)}`);
-    const conviction=b.modelEV;
-    let signals=[];if(aiAgrees){const c=normalizeConfidence(ai.confidence);signals.push(c==="SMASH"?"🤖 SMASH":"🤖 AI")}
-    if(aiConflictLevel==="strong")signals.push("⚠️ AI conflict");
-    else if(aiConflictLevel==="soft")signals.push("⚠️ AI cross-check");
-    if(sk)signals.push(`🔥 ${sk.streak}G`);if(b.edge>=0.15)signals.push("💎 Elite");else if(b.edge>=0.08)signals.push("📈 Strong");
-    if(b.hitRate>=0.8)signals.push(`✅ ${(b.hitRate*100).toFixed(0)}%`);
-    if(b.blowoutRisk)signals.push("⚠️ BLOWOUT RISK");
-    legs.push({...b,conviction,signals,hasAI:aiAgrees,hasAIConflict:!!aiConflictLevel,aiConflictLevel,aiDisagreementText,hasStreak:!!sk});
-  }legs.sort((a,b)=>b.conviction-a.conviction);return legs;
-}
-function generateSlips(legs,n){
-  if(legs.length<n)return[];const slips=[];const maxIter=n<=3?500:300;
-  function gen(s,cur,used,tc){if(cur.length===n){let sc=cur.reduce((s,l)=>s+l.conviction,0);const slipTags=[];for(let i=0;i<cur.length;i++){for(let j=i+1;j<cur.length;j++){const a=cur[i],b=cur[j];const corr=getCorrValue(a.name,b.name);if(a.team===b.team&&corr>0.3){sc*=1.15;slipTags.push("🔗 CORRELATED")}}}slips.push({legs:cur.slice(),score:sc,avgEdge:cur.reduce((s,l)=>s+l.edge,0)/n,avgHitRate:cur.reduce((s,l)=>s+l.hitRate,0)/n,teams:[...new Set(cur.map(l=>l.team))],signalCount:cur.reduce((s,l)=>s+l.signals.length,0),slipTags:[...new Set(slipTags)]});return}
-    for(let i=s;i<pool.length&&slips.length<maxIter;i++){const l=pool[i];if(used.has(l.name))continue;const t=tc.get(l.team)||0;if(t>=2)continue;used.add(l.name);tc.set(l.team,t+1);cur.push(l);gen(i+1,cur,used,tc);cur.pop();used.delete(l.name);tc.set(l.team,t)}}
-  const seen=new Set();const dedupedLegs=legs.filter(l=>{const k=normalizePlayerName(l.name);if(seen.has(k))return false;seen.add(k);return true;});const pool=dedupedLegs.slice(0,n<=3?15:n<=4?18:20);
-  gen(0,[],new Set(),new Map());slips.sort((a,b)=>b.score-a.score);
-  const MAX_SLIPS=8;let selected=[];
-  for(let cap=2;cap<=MAX_SLIPS;cap++){
-    selected=[];const playerUsageCount=new Map();
-    for(const slip of slips){
-      if(selected.length>=MAX_SLIPS)break;
-      const overUsed=slip.legs.some(l=>(playerUsageCount.get(normalizePlayerName(l.name))||0)>=cap);
-      if(overUsed)continue;
-      selected.push(slip);
-      slip.legs.forEach(l=>{const n=normalizePlayerName(l.name);playerUsageCount.set(n,(playerUsageCount.get(n)||0)+1);});
-    }
-    if(selected.length>=MAX_SLIPS)break;
+// Only the current run's published selections can populate either board.
+// Odds-provider tip times can differ from the schedule; respect both locks.
+function getBestBets(){
+  const status=st.feedStatus;
+  if(!status?.usable||!status.runId||!["READY","DEGRADED"].includes(status.status))return [];
+  const picks=[],seen=new Set();
+  for(const p of st.aiPicks){
+    const rank=Number(p.rank),line=Number(p.line),odds=Number(p.ODDS);
+    const name=p.player,metric=p.prop_type,lean=p.lean,book=String(p.BOOK||'').trim();
+    if(p.RUN_ID!==status.runId||p.DATE!==status.slateDate||p.RECOMMENDATION_STATUS!=="ELIGIBLE"||
+       String(p.MARKET_VALIDATED).toUpperCase()!=="TRUE"||!p.EVENT_ID||!p.PUBLICATION_ID||
+       !name||!metric||!book||!Number.isInteger(rank)||rank<1||!["OVER","UNDER"].includes(lean)||
+       !String(p.line??"").trim()||!Number.isFinite(line)||impliedProb(odds)===null)continue;
+    const {row}=getLockInfo(name);
+    const team=canonicalTeam(row.CURRENT_TEAM||row.TEAM_ABBREVIATION),opp=canonicalTeam(row.TONIGHT_OPP);
+    if(!team||!opp||team!==canonicalTeam(p.team)||opp!==canonicalTeam(p.opponent)||
+       row.RUN_ID!==status.runId||!rowIsCurrent(row)||!actionableMarket(name,p.QUOTE_TIME)||
+       !(parseStartMs(p.COMMENCE_TIME)>Date.now())||!workloadAllowsSide(name,lean))continue;
+    const key=[p.EVENT_ID,normalizePlayerName(name),metric,lean,line].join('|');
+    if(seen.has(key))continue;
+    seen.add(key);
+    picks.push({rank,name,team,opp,metric,lean,line,dkLine:line,odds,book,
+      modelEV:p.MODEL_EV_PCT,publicationId:p.PUBLICATION_ID,returning:getSampleFlags(name).returning});
   }
-  return selected.slice(0,MAX_SLIPS);
+  return picks.sort((a,b)=>a.rank-b.rank);
 }
-function getSmartSlips(){return getMemo("smartSlips",()=>{const legs=getConvictionLegs();return{legs,slips3:generateSlips(legs,3),slips4:generateSlips(legs,4),slips5:generateSlips(legs,5)}})}
+
+function getConvictionLegs(){
+  // Preserve the existing slip safety exclusions without introducing new markets.
+  const allowed=new Set(["PTS","REB","AST","PRA","PR","PA","RA","FG3M","UD_FP","STOCKS"]);
+  return getBestBets().filter(p=>allowed.has(p.metric)&&!p.returning&&
+    !(p.lean==="UNDER"&&p.line<=1.5&&["STOCKS","FG3M"].includes(p.metric))&&
+    !(p.metric==="PTS"&&p.line<5)&&!(p.metric==="PRA"&&p.line<10));
+}
+
+function generateSlips(legs,n){
+  const slips=[];
+  function visit(start,selected,rankSum){
+    if(selected.length===n){
+      slips.push({legs:selected,rankSum});
+      return;
+    }
+    for(let i=start;i<=legs.length-(n-selected.length);i++){
+      const leg=legs[i];
+      if(selected.some(x=>normalizePlayerName(x.name)===normalizePlayerName(leg.name)))continue;
+      if(selected.filter(x=>x.team===leg.team).length>=2)continue;
+      visit(i+1,[...selected,leg],rankSum+leg.rank);
+    }
+  }
+  visit(0,[],0);
+  slips.sort((a,b)=>a.rankSum-b.rankSum);
+  const chosen=[],usage=new Map();
+  for(let limit=2;limit<=8;limit++){
+    for(const slip of slips){
+      if(chosen.includes(slip)||slip.legs.some(x=>(usage.get(x.name)||0)>=limit))continue;
+      chosen.push(slip);
+      for(const x of slip.legs)usage.set(x.name,(usage.get(x.name)||0)+1);
+      if(chosen.length===8)return chosen;
+    }
+  }
+  return chosen;
+}
+function getSmartSlips(){
+  const legs=getConvictionLegs();
+  return {legs,get slips3(){return generateSlips(legs,3)},get slips4(){return generateSlips(legs,4)},get slips5(){return generateSlips(legs,5)}};
+}
 
 // ═══ THEY'RE DUE ═══
 function getDueBoard(){
@@ -1039,7 +1043,7 @@ function getConvergenceBoard(){
       if(!row.detail&&meta.detail)row.detail=meta.detail;
     };
     const bets=new Map();
-    getBestBets().filter(b=>b.edge>0).slice(0,20).forEach(b=>{const key=normalizePlayerName(b.name);if(!bets.has(key))bets.set(key,[]);bets.get(key).push(b);add(b.name,"Best Bets",2+Math.min(b.edge*20,3),{team:b.team,opp:b.opp,detail:`${b.lean} ${b.metric} ${b.dkLine}`})});
+    getMarketResearch().filter(b=>b.edge>0).slice(0,20).forEach(b=>{const key=normalizePlayerName(b.name);if(!bets.has(key))bets.set(key,[]);bets.get(key).push(b);add(b.name,"Market research",2+Math.min(b.edge*20,3),{team:b.team,opp:b.opp,detail:`${b.lean} ${b.metric} ${b.dkLine}`})});
     latestPicks.forEach(p=>{const bet=(bets.get(normalizePlayerName(p.player))||[]).find(b=>aiAgreesWithBet(p,b));if(!bet)return;
       const conf=normalizeConfidence(p.confidence);add(p.player,"AI",conf==="SMASH"?4:conf==="STRONG"?3:2,{detail:`${p.lean} ${p.prop_type} ${p.line}`});});
     getStreaks().slice(0,20).forEach(p=>add(p.player,"Streaks",p.streak>=7?3:p.streak>=5?2.5:2,{team:p.team,opp:p.opp,detail:`${p.streak}G ${p.stat}`}));
@@ -1054,13 +1058,13 @@ function renderConvergenceHTML(){
   const board=getConvergenceBoard();
   if(!board.length)return"";
   const top=board[0];
-  return `<div class="convergence-shell"><details class="convergence-details"><summary class="convergence-toggle"><div class="convergence-title"><div style="color:#eab308;font-size:13px;font-weight:700">🏆 Players of the Day</div><div style="color:#9ca3af;font-size:10px">Cross-tab convergence from Best Bets, AI, Streaks, Due, and Heaters.</div></div><div class="convergence-kpis"><span class="convergence-chip"><strong style="color:#eab308">${top.sourceCount}</strong> top</span><span class="convergence-chip"><strong>${board.length}</strong> 2+</span><span class="convergence-chip"><strong style="color:#22c55e">${board.filter(p=>p.sourceCount>=3).length}</strong> 3+</span></div></summary><div class="convergence-body"><div class="bet-summary">
+  return `<div class="convergence-shell"><details class="convergence-details"><summary class="convergence-toggle"><div class="convergence-title"><div style="color:#eab308;font-size:13px;font-weight:700">🏆 Players of the Day</div><div style="color:#9ca3af;font-size:10px">Cross-tab convergence from market research, AI, Streaks, Due, and Heaters.</div></div><div class="convergence-kpis"><span class="convergence-chip"><strong style="color:#eab308">${top.sourceCount}</strong> top</span><span class="convergence-chip"><strong>${board.length}</strong> 2+</span><span class="convergence-chip"><strong style="color:#22c55e">${board.filter(p=>p.sourceCount>=3).length}</strong> 3+</span></div></summary><div class="convergence-body"><div class="bet-summary">
     <div class="bs-card"><div class="bs-val" style="color:#eab308">${top.sourceCount}</div><div class="bs-lbl">TOP SIGNALS</div></div>
     <div class="bs-card"><div class="bs-val">${board.length}</div><div class="bs-lbl">2+ SURFACES</div></div>
     <div class="bs-card"><div class="bs-val" style="color:#22c55e">${board.filter(p=>p.sourceCount>=3).length}</div><div class="bs-lbl">3+ MATCHES</div></div>
   </div>
   <div class="cards-grid">
-    ${board.map((p,i)=>`<div class="bet-card ${i===0?"elite":"mid"}" style="cursor:pointer;border-color:${i===0?"#eab308":"#333"}" onclick="st.player='${esc(p.name)}';cache.player=null;switchTab('dashboard')"><div class="bet-left"><div class="bet-name">${i===0?"🏆 ":""}${playerLink(p.name)}</div><div class="bet-meta">${esc(p.team||"")} ${p.opp?`vs ${esc(p.opp)}`:""}</div>${p.detail?`<div class="bet-prop"><span class="prop-metric-tag">Lead</span><span style="color:#d1d5db;font-size:11px">${esc(p.detail)}</span></div>`:""}<div class="draft-tags" style="margin-top:6px">${p.sourceList.map(s=>`<span class="draft-tag" style="background:#1f293722;color:${s==="AI"?"#eab308":s==="Best Bets"?"#22c55e":s==="Streaks"?"#f97316":s==="Due"?"#38bdf8":"#f97316"}">${esc(s)}</span>`).join("")}</div></div><div class="bet-right"><div class="bet-edge pos">${p.sourceCount}x</div><div class="bet-sub">signals</div></div></div>`).join("")}
+    ${board.map((p,i)=>`<div class="bet-card ${i===0?"elite":"mid"}" style="cursor:pointer;border-color:${i===0?"#eab308":"#333"}" onclick="st.player='${esc(p.name)}';cache.player=null;switchTab('dashboard')"><div class="bet-left"><div class="bet-name">${i===0?"🏆 ":""}${playerLink(p.name)}</div><div class="bet-meta">${esc(p.team||"")} ${p.opp?`vs ${esc(p.opp)}`:""}</div>${p.detail?`<div class="bet-prop"><span class="prop-metric-tag">Lead</span><span style="color:#d1d5db;font-size:11px">${esc(p.detail)}</span></div>`:""}<div class="draft-tags" style="margin-top:6px">${p.sourceList.map(s=>`<span class="draft-tag" style="background:#1f293722;color:${s==="AI"?"#eab308":s==="Market research"?"#22c55e":s==="Streaks"?"#f97316":s==="Due"?"#38bdf8":"#f97316"}">${esc(s)}</span>`).join("")}</div></div><div class="bet-right"><div class="bet-edge pos">${p.sourceCount}x</div><div class="bet-sub">signals</div></div></div>`).join("")}
   </div></div></details></div>`;
 }
 
@@ -1252,7 +1256,7 @@ function gamePageData(id){
     const sources=selections.get(key).sources;if(!sources.includes(source))sources.push(source);
   };
   entryLatestPicks().forEach(p=>add({player:p.player,prop_type:p.prop_type,line:p.line,lean:p.lean},'Picks'));
-  getBestBets().forEach(p=>add({player:p.name,prop_type:p.metric,line:p.dkLine,lean:p.lean},'Market research'));
+  getMarketResearch().forEach(p=>add({player:p.name,prop_type:p.metric,line:p.dkLine,lean:p.lean},'Market research'));
   getSmartSlips().legs.forEach(p=>add({player:p.name,prop_type:p.metric,line:p.dkLine,lean:p.lean},'Entry research'));
   (st.streaks||[]).filter(p=>belongs(p.player)).forEach(p=>signals.push({player:p.player,metric:p.stat,source:'Streaks',detail:`${p.streak} games at ${p.threshold}+ ${p.stat}`}));
   getHeaters().filter(p=>belongs(p.name)).forEach(p=>signals.push({player:p.name,metric:'FG3M',source:'Heaters',detail:`${Math.round(p.hitRate3*100)}% of ${p.total} historical games with 3+ threes`}));
@@ -1538,27 +1542,42 @@ function render(){
       <div class="sub-tab ${picksView==="parlays"?"active":""}" onclick="setPicksView('parlays')">🎯 Parlays</div>
       <div class="sub-tab ${picksView==="props"?"active":""}" onclick="setPicksView('props')">🎲 Props</div>
     </div>`;
-    const picksIntro=subTabs+`<div class="card" style="margin:12px 16px">Research picks. AI confidence labels and historical hit rates are unvalidated signals, not estimated win probabilities.</div>`+renderConvergenceHTML();
+    const engineView=picksView==="bets"||picksView==="slips";
+    const picksIntro=engineView?subTabs+'<div class="card" style="margin:12px 16px">Current engine picks only. Ranks and prices are from publication. '+(picksView==="slips"?"Combinations favor lower rank sums, not predicted payouts.":"Closed games and expired prices are hidden.")+'</div>':
+      subTabs+`<div class="card" style="margin:12px 16px">Research picks. AI confidence labels and historical hit rates are unvalidated signals, not estimated win probabilities.</div>`+renderConvergenceHTML();
 
     if(picksView==="bets"){
-      const allBets=getBestBets();const posEV=allBets.filter(b=>b.edge>0);const elite=posEV.filter(b=>b.edge>=0.15);const strong=posEV.filter(b=>b.edge>=0.08&&b.edge<0.15);
-      picksHTML=picksIntro;if(!allBets.length)picksHTML+=`<div class="no-data" style="padding:40px;text-align:center">No props for +EV analysis. Run engine with DK props.</div>`;
-      else{picksHTML+=`<div class="bet-summary"><div class="bs-card"><div class="bs-val">${posEV.length}</div><div class="bs-lbl">+EV PROPS</div></div><div class="bs-card"><div class="bs-val" style="color:#ef4444">${elite.length}</div><div class="bs-lbl">ELITE (15%+)</div></div><div class="bs-card"><div class="bs-val" style="color:#eab308">${strong.length}</div><div class="bs-lbl">STRONG (8%+)</div></div><div class="bs-card"><div class="bs-val" style="color:#9ca3af">${allBets.length}</div><div class="bs-lbl">ANALYZED</div></div></div>`;
-        picksHTML+=`<div style="padding:0 16px 4px;color:#9ca3af;font-size:10px">Edge = hit rate − quoted-book implied probability. Min 5 games.</div><div class="cards-grid">`;
-        picksHTML+=posEV.slice(0,40).map(b=>{const ep=(b.edge*100).toFixed(1),hr=(b.hitRate*100).toFixed(0),ip=(b.impliedProb*100).toFixed(0);const cls=b.edge>=0.15?"elite":b.edge>=0.08?"strong":"mid";const badges=riskBadges(b.name,{showLimited:false});
-          const locked=getLockInfo(b.name).started;return`<div class="bet-card ${cls}${locked?" locked-card":""}" style="cursor:pointer;border-color:${b.lean==="OVER"?"#22c55e":"#ef4444"}" onclick="st.player='${esc(b.name)}';st.metric='${b.metric}';st.line='${b.dkLine}';cache.player=null;switchTab('dashboard')"><div class="bet-left"><div class="bet-name">${playerLink(b.name,b.metric,b.dkLine)}${badges}${lockBadge(b.name)}</div><div class="bet-meta">${teamMatchup(b.team,b.opp)} · ${b.hits}/${b.total} games</div><div class="bet-prop"><span class="prop-metric-tag">${b.metric}</span><span class="${b.lean==="OVER"?"odds-over":"odds-under"}" style="font-weight:700;font-size:13px">${b.lean} ${b.dkLine}</span><span style="color:#d1d5db;font-size:11px">${fmtOdds(b.odds)}</span><span class="ev-badge ev-pos ev-big ${(b.returning||locked)?"muted-risk":""}">+${ep}pp edge</span></div>${renderBestBookLine(b.prop,b.lean)}<div class="bet-bar"><div class="bet-bar-fill ${(b.returning||locked)?"muted-risk":""}" style="width:${hr}%;background:${b.edge>=0.15?"#ef4444":b.edge>=0.08?"#22c55e":"#eab308"}"></div></div><div style="display:flex;justify-content:space-between;margin-top:3px;font-size:9px;color:#9ca3af"><span>You: ${hr}%</span><span>DK: ${ip}%</span></div></div><div class="bet-right"><div class="bet-edge pos ${(b.returning||locked)?"muted-risk":""}">+${ep}%</div><div class="bet-sub">${locked?"started":b.returning?"reduced":"edge"}</div></div></div>`}).join("")+`</div>`}
-
+      const bets=getBestBets();
+      picksHTML=picksIntro;
+      if(!bets.length)picksHTML+='<div class="no-data">No open engine picks. Only eligible pregame selections with fresh captured prices appear here.</div>';
+      else picksHTML+='<div class="cards-grid">'+bets.map(b=>{
+        const ev=Number(b.modelEV);
+        const estimate=String(b.modelEV??'').trim()&&Number.isFinite(ev)?' · Model EV '+(ev>=0?'+':'')+ev.toFixed(1)+'%':'';
+        return `<div class="bet-card"><div class="bet-left">
+          <div class="bet-name">${playerLink(b.name,b.metric,b.line)}${riskBadges(b.name,{showLimited:false})}</div>
+          <div class="bet-meta">${teamMatchup(b.team,b.opp)}</div>
+          <div class="bet-prop"><span class="prop-metric-tag">${esc(b.metric)}</span>
+            <strong class="odds-${b.lean.toLowerCase()}">${b.lean} ${b.line}</strong>
+            <span>${esc(formatBookName(b.book))} ${fmtOdds(b.odds)}</span></div>
+          <div class="bet-meta">Captured price${estimate}</div></div>
+          <div class="bet-right"><div class="bet-edge">#${b.rank}</div><div class="bet-sub">Engine rank</div></div></div>`;
+      }).join("")+"</div>";
     }else if(picksView==="slips"){
-      const r=getSmartSlips();picksHTML=picksIntro;
-      if(!r.legs.length)picksHTML+=`<div class="no-data" style="padding:40px;text-align:center">No +EV props for slips. Run engine first.</div>`;
-      else{const slips=st.slipLegs==="3"?r.slips3:st.slipLegs==="4"?r.slips4:r.slips5;const pay={"3":"6x","4":"10x","5":"20x"};
-        const aiC=r.legs.filter(l=>l.hasAI).length,skC=r.legs.filter(l=>l.hasStreak).length,conflictC=r.legs.filter(l=>l.hasAIConflict).length;
-        picksHTML+=`<div class="bet-summary"><div class="bs-card"><div class="bs-val">${r.legs.length}</div><div class="bs-lbl">ELIGIBLE</div></div><div class="bs-card"><div class="bs-val" style="color:#eab308">${aiC}</div><div class="bs-lbl">AI-BACKED</div></div><div class="bs-card"><div class="bs-val" style="color:#ff6b35">${skC}</div><div class="bs-lbl">ON STREAKS</div></div><div class="bs-card"><div class="bs-val" style="color:#fda4af">${conflictC}</div><div class="bs-lbl">AI CONFLICTS</div></div><div class="bs-card"><div class="bs-val" style="color:#d1d5db">${pay[st.slipLegs]}</div><div class="bs-lbl">PAYOUT</div></div></div>`;
-        picksHTML+=`<div class="slip-controls"><span style="color:#9ca3af;font-size:11px">Legs:</span><div class="pf-btn ${st.slipLegs==="3"?"active":""}" onclick="setSlipLegs('3')">3-Leg (6x)</div><div class="pf-btn ${st.slipLegs==="4"?"active":""}" onclick="setSlipLegs('4')">4-Leg (10x)</div><div class="pf-btn ${st.slipLegs==="5"?"active":""}" onclick="setSlipLegs('5')">5-Leg (20x)</div></div>`;
-        picksHTML+=`<div style="padding:0 16px 4px;color:#9ca3af;font-size:10px">Conviction = EV + AI + streak + hit rate. Unique players, max 2/team. AI disagreements show inline on the leg.</div>`;
-        if(!slips.length)picksHTML+=`<div class="no-data" style="padding:20px;text-align:center">Not enough legs for ${st.slipLegs}-leg slips.</div>`;
-        else picksHTML+=slips.map((s,i)=>{const best=i===0;return`<div class="slip-card ${best?"best":""}"><div class="slip-header"><span class="slip-rank">${best?"⭐ BEST":"#"+(i+1)} · ${st.slipLegs}-LEG</span><span class="slip-score">${s.score.toFixed(1)} pts</span></div><div class="slip-legs">${s.legs.map(l=>{const locked=getLockInfo(l.name).started;return`<div class="slip-leg${locked?" locked-card":""}"><span class="slip-leg-team">${teamBadge(l.team)}</span><div style="flex:1;min-width:0"><span class="slip-leg-name player-link" onclick="event.stopPropagation();streakToDash('${esc(l.name)}','${esc(l.metric)}','${esc(l.dkLine)}')">${esc(cleanName(l.name))}</span>${lockBadge(l.name)}${l.aiDisagreementText?`<div style="font-size:9px;color:${l.aiConflictLevel==="strong"?"#fda4af":"#fde68a"};margin-top:2px">${esc(l.aiDisagreementText)}</div>`:""}${renderBestBookLine(l.prop,l.lean)}</div><div class="slip-leg-prop"><span class="slip-leg-metric">${l.metric}</span><span class="slip-leg-lean ${l.lean.toLowerCase()}">${l.lean} ${l.dkLine}</span><span class="slip-leg-edge">+${(l.edge*100).toFixed(0)}%</span></div></div>`}).join("")}</div>${(s.legs.some(l=>l.signals.length)||s.slipTags?.length)?`<div class="slip-tags">${[...new Set([...(s.slipTags||[]),...s.legs.flatMap(l=>l.signals)])].slice(0,5).map(sg=>`<span class="slip-tag">${sg}</span>`).join("")}</div>`:""}${renderCrossBookWarning(s.legs)}<div class="slip-meta"><span>Avg edge: +${(s.avgEdge*100).toFixed(1)}%</span><span>Avg hit: ${(s.avgHitRate*100).toFixed(0)}%</span><span>${s.teams.length} teams</span></div></div>`}).join("");
-      }
+      const board=getSmartSlips(),slips=board["slips"+st.slipLegs];
+      picksHTML=picksIntro+`<div class="slip-controls"><span>${board.legs.length} eligible legs</span>
+        ${["3","4","5"].map(n=>`<button class="pf-btn ${st.slipLegs===n?'active':''}" onclick="setSlipLegs('${n}')">${n}-Leg</button>`).join("")}</div>`;
+      if(!slips.length)picksHTML+='<div class="no-data">Not enough distinct open engine picks for this slip size. No extra markets were added.</div>';
+      else picksHTML+=slips.map((s,i)=>`<div class="slip-card">
+        <div class="slip-header"><span class="slip-rank">#${i+1} · ${st.slipLegs}-LEG</span><span>Rank sum: ${s.rankSum}</span></div>
+        <div class="slip-legs">${s.legs.map(l=>`<div class="slip-leg">
+          <span class="slip-leg-team">${teamBadge(l.team)}</span>
+          <div style="flex:1;min-width:0"><div class="slip-leg-name">#${l.rank} ${playerLink(l.name,l.metric,l.line)}</div>
+            <div class="bet-meta">${esc(formatBookName(l.book))} ${fmtOdds(l.odds)}${matchupTimeHTML(l.team,l.opp)}</div></div>
+          <div class="slip-leg-prop"><span class="slip-leg-metric">${esc(l.metric)}</span>
+            <span class="slip-leg-lean ${l.lean.toLowerCase()}">${l.lean} ${l.line}</span></div>
+        </div>`).join("")}</div>
+        ${new Set(s.legs.map(l=>l.book)).size>1?'<div class="cross-book-warning">Captured at different books. These prices may not be available together.</div>':''}
+      </div>`).join("");
     }else if(picksView==="heaters"){
       const heaters=getHeaters();picksHTML=picksIntro;
       if(!heaters.length)picksHTML+=`<div class="no-data" style="padding:40px;text-align:center">No heaters found. Need 5+ game logs and 40%+ hit rate on 3+ threes.</div>`;
@@ -1684,7 +1703,7 @@ function render(){
     <div class="timestamp" style="color:#555;font-size:9px;padding-top:0">Made by S. Krolikowski w/ Claude · 2026</div>
   </div>
   <div class="page ${activeTab==="gamelog"?"active":""}">${logHTML}</div>
-  <div class="page ${activeTab==="picks"?"active":""}">${workloadResearchHTML()}${picksHTML}</div>
+  <div class="page ${activeTab==="picks"?"active":""}">${["bets","slips"].includes(picksView)?"":workloadResearchHTML()}${picksHTML}</div>
   <div class="page ${activeTab==="stats"?"active":""}">${renderStatsView()}</div>
   <div class="page ${activeTab==="entry"?"active":""}">${renderGameEntryView()}</div>
   <div class="page ${activeTab==="method"?"active":""}">
@@ -1692,7 +1711,7 @@ function render(){
       <div class="card" style="margin-bottom:10px"><div class="card-title">📡 Data Sources</div><div style="font-size:12px;color:#d1d5db;line-height:1.6"><div style="margin-bottom:6px"><span style="color:#eab308;font-weight:700">NBA API</span> — Player game logs, team advanced stats, tonight's schedule.</div><div style="margin-bottom:6px"><span style="color:#eab308;font-weight:700">The Odds API</span> — Live spreads, totals, and player props across 10+ markets.</div><div><span style="color:#eab308;font-weight:700">Google Sheets</span> — Central warehouse. Engine writes 9+ tabs; app reads live.</div></div></div>
       <div class="card" style="margin-bottom:10px"><div class="card-title">⚙️ Calculations</div><div style="font-size:12px;color:#d1d5db;line-height:1.6"><span style="color:#eab308;font-weight:700">Rolling Averages</span> L3/L5/L10/Season · <span style="color:#eab308;font-weight:700">H2H</span> vs opponent · <span style="color:#eab308;font-weight:700">Splits</span> Home/Away · <span style="color:#eab308;font-weight:700">Correlations</span> 2000+ pairs · <span style="color:#eab308;font-weight:700">EV%</span> hit rate vs implied odds · <span style="color:#eab308;font-weight:700">Line Movement</span> snapshot diffs</div></div>
       <div class="card" style="margin-bottom:10px"><div class="card-title">🤖 AI Picks — Gemini</div><div style="font-size:12px;color:#d1d5db;line-height:1.6">AI receives eligible players and quoted market lines. Picks and confidence labels remain experimental; calibration has not been established.</div></div>
-      <div class="card" style="margin-bottom:10px"><div class="card-title">💰 Best Bets & 🎫 Slips</div><div style="font-size:12px;color:#d1d5db;line-height:1.6">Research candidates use the engine's market-adjusted estimated return. Historical hit rates describe past games, not predicted probabilities. AI and streak labels provide context without changing leg rankings. Entry combination rules remain separate; scores are not joint win probabilities.</div></div>
+      <div class="card" style="margin-bottom:10px"><div class="card-title">💰 Best Bets & 🎫 Slips</div><div style="font-size:12px;color:#d1d5db;line-height:1.6">Best Bets shows the engine's open selections at their captured prices. Slips use only those selections, with distinct players and at most two legs per team. Rank sums are not joint win probabilities.</div></div>
       <div class="card" style="margin-bottom:10px"><div class="card-title">🧊 They're Due</div><div style="font-size:12px;color:#d1d5db;line-height:1.6">Finds cold players with strong season averages and favorable matchups tonight. These are descriptive trends; a rebound is not guaranteed.</div></div>
       <div class="card" style="margin-bottom:10px"><div class="card-title">📖 Abbreviations</div><div style="font-size:12px;color:#d1d5db;line-height:1.7">PTS — Points · REB — Rebounds · AST — Assists · STL — Steals · BLK — Blocks<br>PRA — Points + Rebounds + Assists · PR — Points + Rebounds · PA — Points + Assists · RA — Rebounds + Assists<br>FG3M — Three-Pointers Made · STOCKS — Steals + Blocks · TOV — Turnovers<br>MIN — Minutes · DD — Double-Double · FPPM — Fantasy Points Per Minute<br>DK_FP — DraftKings Fantasy Points · UD_FP — Underdog Fantasy Points<br>Edge — Historical hit rate minus implied probability, in percentage points<br>SMASH / STRONG / LEAN — Unvalidated AI labels, not calibrated probabilities<br>L3/L5/L10 — Last 3/5/10 game averages · Seas — Season average<br>H2H — Head-to-Head history vs tonight's opponent<br>DEF_RTG — Defensive Rating (points allowed per 100 possessions) · PACE — Possessions per game</div></div>
       <div class="card" style="margin-bottom:10px;border:1px solid #333"><div class="card-title">🙏 Credits</div><div style="font-size:12px;color:#d1d5db;line-height:1.6"><div>Built by <span style="color:#eab308;font-weight:700">Stephen Krolikowski</span></div><div>AI: <span style="color:#eab308;font-weight:700">Gemini 2.5 Flash Lite</span> · App: <span style="color:#eab308;font-weight:700">Claude</span> by Anthropic</div><div>Engine + dashboard fixes with <span style="color:#eab308;font-weight:700">Codex</span> by OpenAI</div><div>Props: <span style="color:#eab308;font-weight:700">The Odds API</span> · Data: <span style="color:#eab308;font-weight:700">nba_api</span></div></div></div>
@@ -1824,7 +1843,7 @@ function loadAllData(){
 let lockSignature='';
 function refreshGameLocks(){
   if(st.loading||st.error||!st.tonight.length)return;
-  const signature=st.tonight.map(row=>{const start=getTonightStartMs(row);return !!start&&Date.now()>=start}).join('|');
+  const signature=getBestBets().map(p=>p.publicationId).join(',')+';'+st.tonight.map(row=>{const start=getTonightStartMs(row);return !!start&&Date.now()>=start}).join('|');
   if(signature===lockSignature)return;
   lockSignature=signature;st.dataVersion++;resetDerived();render();
 }

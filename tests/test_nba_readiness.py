@@ -150,6 +150,27 @@ class SafetyTests(unittest.TestCase):
 
 
 class GraderTests(unittest.TestCase):
+    def test_matchup_repairs_only_touch_confirmed_labels(self):
+        from nba_readiness import matchup_repairs
+        from publication_ledger import snapshot
+        pick = dict(DATE='2026-12-02', player='Example', team='LAL', opponent='ORL',
+                    game='ORL @ DAL', matchup='ORL @ DAL', prop_type='PTS', ACTUAL_STAT='22',
+                    HIT='YES', rank=1, ODDS=-110, EVENT_ID='event')
+        log = dict(GAME_DATE=pick['DATE'], PLAYER_NAME='Example', TEAM_ABBREVIATION='LAL',
+                   GAME_OPP='NOP', MATCHUP='LAL @ NOP', PTS=22, MIN=30)
+        def repair(rows, logs):
+            return list(matchup_repairs(rows, logs, '2026-12-03', str.lower))
+        expected = dict(opponent='NOP', game='LAL @ NOP', matchup='LAL @ NOP')
+        self.assertEqual(repair([dict(pick, HIT=''), pick], [log]), [(1, expected)])
+        fixed = dict(pick, **expected)
+        self.assertEqual(snapshot(fixed), snapshot(pick))
+        self.assertEqual(repair([fixed], [log]), [])
+        home = dict(log, MATCHUP='LAL vs. NOP')
+        self.assertEqual(repair([fixed], [home]), [(0, dict(game='NOP @ LAL', matchup='NOP @ LAL'))])
+        for logs in [[log, log], [dict(log, PTS=21)], [dict(log, TEAM_ABBREVIATION='BOS')],
+                     [dict(log, GAME_OPP='DAL')], [dict(log, GAME_DATE='2026-12-01')]]:
+            self.assertEqual(repair([pick], logs), [])
+
     def test_valid_and_invalid_pick_grading(self):
         tree=ast.parse((ROOT/'NBAGrader5-4.py').read_text())
         funcs=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in {'safe_float','grade_pick'}]
@@ -211,7 +232,7 @@ class EngineTests(unittest.TestCase):
             stack.enter_context(patch.object(nba_sources,'schedule',return_value=[{'homeTeam':{'teamTricode':'LAL'},'awayTeam':{'teamTricode':'NYK'},'gameTimeUTC':tipoff}] if games else []))
             stack.enter_context(patch.object(nba_sources,'refresh_seed',return_value=pd.concat([seed,fresh],ignore_index=True)) if public_source else patch.object(nba_sources,'refresh_seed',side_effect=RuntimeError('Fresh NBA logs unavailable')))
             if ai:
-                pick={'rank':1,'player':'Example Player','team':'WRONG','game':'LAL @ NYK',
+                pick={'rank':1,'player':'Example Player','team':'WRONG','game':'DAL @ ORL',
                       'prop_type':prop_type,'line':99.5 if bad_line else market_line,'lean':'OVER',
                       'confidence':'STRONG','rationale':'Fixture only','injury_context':''}
                 model=SimpleNamespace(generate_content=Mock(side_effect=ai_error) if ai_error is not None else lambda **kwargs:SimpleNamespace(text=json.dumps([pick])))
@@ -270,6 +291,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(picks[0]['line'],10.5)
         self.assertEqual(picks[0]['team'],'LAL')
         self.assertEqual(picks[0]['opponent'],'NYK')
+        self.assertEqual(picks[0]['game'],'NYK @ LAL')
+        self.assertEqual(picks[0]['matchup'],'NYK @ LAL')
         self.assertEqual(picks[0]['BOOK'],'draftkings')
         self.assertEqual(picks[0]['MODEL_POLICY'],'nba-symmetric-market-prior-v1')
         self.assertGreaterEqual(picks[0]['MODEL_EV_PCT'],5)

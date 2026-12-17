@@ -116,6 +116,57 @@ def dashboard_stats(history, tonight):
     return frame.loc[keep,columns].copy()
 
 
+def scheduled_matchups(games):
+    """Use the same away/home label for both sides, never generated pick text."""
+    result = {}
+    for game in games:
+        home = game['homeTeam']['teamTricode']
+        away = game['awayTeam']['teamTricode']
+        if not home or not away or home == away or home in result or away in result:
+            raise ValueError('Ambiguous NBA slate matchup')
+        result[home] = result[away] = f'{away} @ {home}'
+    return result
+
+
+def matchup_repairs(picks, logs, today, normalize_name):
+    """Yield only verified display corrections. Never rewrite receipt or grading fields."""
+    from collections import defaultdict
+    index = defaultdict(list)
+    for log in logs:
+        key = (str(log.get('GAME_DATE', ''))[:10], log.get('TEAM_ABBREVIATION'),
+               normalize_name(log.get('PLAYER_NAME', '')))
+        index[key].append(log)
+    for offset, pick in enumerate(picks):
+        date, team = pick.get('DATE', ''), pick.get('team', '')
+        player = normalize_name(pick.get('player', ''))
+        if not (player and date and date < today and team and pick.get('HIT') in {'YES', 'NO', 'PUSH'}):
+            continue
+        matches = index.get((date, team, player), [])
+        if len(matches) != 1:
+            continue
+        log = matches[0]
+        opponent = log.get('GAME_OPP')
+        if not opponent or opponent == team or (pick.get('SEASON') and pick['SEASON'] != log.get('SEASON')):
+            continue
+        try:
+            stat = float(log.get(pick.get('prop_type')))
+            if not math.isfinite(stat) or stat != float(pick.get('ACTUAL_STAT')) or not float(log.get('MIN')) > 0:
+                continue
+        except (ValueError, TypeError):
+            continue
+        matchup = log.get('MATCHUP')
+        if matchup == f'{team} vs. {opponent}':
+            game = f'{opponent} @ {team}'
+        elif matchup == f'{team} @ {opponent}':
+            game = matchup
+        else:
+            continue
+        fields = {'opponent': opponent, 'game': game, 'matchup': game}
+        changes = {k: v for k, v in fields.items() if k in pick and pick[k] != v}
+        if changes:
+            yield offset, changes
+
+
 def validate_market_picks(picks, props, normalize_name, *, now, slate_date):
     """Only real, priced markets can become published picks; never invent a line."""
     markets = {}
