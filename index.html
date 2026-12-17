@@ -761,14 +761,16 @@ function workloadRow(name,isG=false){
 }
 function workloadLogs(name,logs,isG=false){
   const row=workloadRow(name,isG),since=String(row.WORKLOAD_BASELINE_SINCE||'');
-  return row.WORKLOAD_POLICY==='workload-stability-v2'&&row.WORKLOAD_STATUS==='STABLE'&&/^\d{4}-\d{2}-\d{2}$/.test(since)
+  return ['workload-stability-v2','nba-rotation-v3'].includes(row.WORKLOAD_POLICY)&&row.WORKLOAD_STATUS==='STABLE'&&/^\d{4}-\d{2}-\d{2}$/.test(since)
     ?logs.filter(g=>String(g.GAME_DATE||g.game_date||'').slice(0,10)>=since):logs;
 }
 function workloadAllowsSide(name,side,isG=false){
   if(!['UNDER','FADE'].includes(String(side).toUpperCase()))return true;
   const row=workloadRow(name,isG),stamp=Date.parse(row.WORKLOAD_CHECKED_AT),age=Date.now()-stamp;
   const day=typeof activeSlateDate==='function'?activeSlateDate():easternTodayISO();
-  return row.WORKLOAD_POLICY==='workload-stability-v2'&&row.WORKLOAD_STATUS==='STABLE'&&row.WORKLOAD_DATE===day&&Number.isFinite(age)&&age>=0&&age<=6*3600000&&Date.parse(row.WORKLOAD_VALID_UNTIL)>Date.now();
+  const verified=row.WORKLOAD_POLICY==='workload-stability-v2'||(row.WORKLOAD_POLICY==='nba-rotation-v3'&&
+    Number(row.WORKLOAD_HISTORY_N)>=8&&/^\d{4}-\d{2}-\d{2}$/.test(row.WORKLOAD_BASELINE_SINCE)&&row.WORKLOAD_BASELINE_SINCE<day);
+  return verified&&row.WORKLOAD_STATUS==='STABLE'&&row.WORKLOAD_DATE===day&&Number.isFinite(age)&&age>=0&&age<=6*3600000&&Date.parse(row.WORKLOAD_VALID_UNTIL)>Date.now();
 }
 function workloadResearchHTML(){
   const rows=(st.props||[]).filter(p=>{

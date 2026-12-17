@@ -27,6 +27,7 @@ import nba_injuries
 from nba_readiness import side_estimates, qualify_model_picks, cap_qualified_picks, performance_eligibility
 from nba_role_audit import ROLE_FIELDS, role_context, write_snapshot, workload_context
 from workload_policy import FIELDS as WORKLOAD_FIELDS
+from nba_rotation import team_profiles, lower_open, SELECTION_POLICY
 from nba_readiness import season_for_date, event_is_on_date, validate_market_picks, replace_sheet_values, select_analysis_history, finite_odds_probability, non_push_rate, selection_key, is_actionable_player, dashboard_stats, PERFORMANCE_POLICY, resolve_slate, slate_market_events, gemini_billing_exhausted
 
 # --- 1. AUTHENTICATION & SETUP ---
@@ -1167,11 +1168,15 @@ for error in role_errors:
     print('Role feed warning: ' + error)
 
 workload_logs = {name: group.to_dict('records') for name, group in df_logs.groupby('PLAYER_NAME')}
-workload_evidence = {
-    normalizePlayerName(row['PLAYER_NAME']): workload_context(
-        workload_logs.get(row['PLAYER_NAME'], []), row, injury_report,
-        today_str, datetime.now(pytz.UTC), NBA_SEASON)
-    for row in df_tonight_sheet.to_dict('records')}
+profiles = team_profiles(role_logs, role_roster, today_str, NBA_SEASON)
+workload_evidence, previous_workloads = {}, {}
+workload_now = datetime.now(pytz.UTC)
+for row in role_roster:
+    key = normalizePlayerName(row['PLAYER_NAME'])
+    args = (workload_logs.get(row['PLAYER_NAME'], []), row, injury_report,
+            today_str, workload_now, NBA_SEASON)
+    previous_workloads[key] = workload_context(*args)
+    workload_evidence[key] = workload_context(*args, rotation=profiles.get(row['CURRENT_TEAM'], {}))
 for field in WORKLOAD_FIELDS:
     df_tonight_sheet[field] = df_tonight_sheet['PLAYER_NAME'].map(
         lambda n: workload_evidence[normalizePlayerName(n)].get(field))
@@ -1622,6 +1627,7 @@ model_evidence = {}
 role_evidence = {}
 audit_candidates = []
 under_research = []
+previous_models = {}
 
 if not df_props.empty and len(df_logs) > 0:
     logs_by_player = {name: group.sort_values('GAME_DATE', ascending=False) for name, group in df_logs.groupby('PLAYER_NAME')}
@@ -1679,6 +1685,12 @@ if not df_props.empty and len(df_logs) > 0:
         is_prior_baseline = not baseline_info.empty and baseline_info.iloc[0]['BASELINE_TYPE'] == 'PRIOR_SEASON'
         edge_multiplier = 0.35 if is_prior_baseline else (0.5 if returning else 1.0)
         estimates = side_estimates(model_logs[metric], dk_line, over_odds, under_odds, edge_multiplier)
+        previous = previous_workloads.get(normalizePlayerName(player), {})
+        prior_logs = p_logs
+        if previous.get('WORKLOAD_STATUS') == 'STABLE' and previous.get('WORKLOAD_BASELINE_SINCE'):
+            prior_logs = p_logs[p_logs['GAME_DATE'].astype(str).str[:10] >= previous['WORKLOAD_BASELINE_SINCE']]
+        previous_models[(normalizePlayerName(player), metric.upper(), dk_line)] = side_estimates(
+            prior_logs[metric], dk_line, over_odds, under_odds, edge_multiplier)
         if not estimates:
             continue
         role = role_context(p_logs.to_dict('records'), today_str)
@@ -1814,16 +1826,21 @@ else:
     print("⚠️ Skipping line movement — no props.")
 
 # --- 5.95 GEMINI AI DAILY PICKS GENERATOR ---
+class NoEligiblePicks(Exception):
+    """All qualified candidates were held by the workload gate."""
+
+
 print("\n" + "=" * 60)
 print("🤖 GEMINI AI DAILY PICKS GENERATOR")
 print("=" * 60)
 
 df_picks = pd.DataFrame()
+quality_pool = None
 audit_directory = os.getenv('NBA_AUDIT_DIR', '')
 audit_payload = {
     'schema': 'nba-accuracy-inputs-v1',
     'model_policy': 'nba-symmetric-market-prior-v1',
-    'selection_policy': 'qualified-ev-workload-gated-v2',
+    'selection_policy': SELECTION_POLICY,
     'captured_at': datetime.now(pytz.UTC).isoformat(),
     'slate_date': today_str, 'run_id': RUN_ID,
     'commit': os.getenv('GITHUB_SHA', ''),
@@ -2218,8 +2235,9 @@ IMPORTANT: Return ONLY the JSON array. No markdown, no preamble."""
         df_picks = pd.DataFrame(validate_market_picks(
             df_picks.to_dict('records'), df_props.to_dict('records'), normalizePlayerName,
             now=datetime.now(pytz.UTC), slate_date=today_str))
-        df_picks = pd.DataFrame(qualify_model_picks(
-            df_picks.to_dict('records'), model_evidence, normalizePlayerName, workload_evidence))
+        nominations = df_picks.to_dict('records')
+        qualified = qualify_model_picks(nominations, model_evidence, normalizePlayerName, workload_evidence)
+        df_picks = pd.DataFrame(qualified)
         if not df_picks.empty:
             df_picks['rank'] = range(1, len(df_picks) + 1)
         qualified_count = len(df_picks)
@@ -2227,15 +2245,19 @@ IMPORTANT: Return ONLY the JSON array. No markdown, no preamble."""
             write_snapshot(os.path.join(audit_directory, 'qualified.json.gz'), {
                 'run_id': RUN_ID, 'stage': 'qualified-before-cap-not-published',
                 'picks': json.loads(df_picks.to_json(orient='records', date_format='iso'))})
-        df_picks = pd.DataFrame(cap_qualified_picks(df_picks.to_dict('records'), normalizePlayerName))
+        selected = cap_qualified_picks(qualified, normalizePlayerName)
+        df_picks = pd.DataFrame(selected)
         print(f'Qualified diversity cap: {qualified_count} candidates -> {len(df_picks)} selections')
         if not df_picks.empty:
-            df_picks['SELECTION_POLICY'] = 'qualified-ev-workload-gated-v2'
+            df_picks['SELECTION_POLICY'] = SELECTION_POLICY
         if audit_directory:
             write_snapshot(os.path.join(audit_directory, 'selected.json.gz'), {
                 'run_id': RUN_ID, 'stage': 'selected-before-publication-not-a-receipt',
                 'picks': json.loads(df_picks.to_json(orient='records', date_format='iso'))})
         if df_picks.empty:
+            quality_pool = (nominations, qualified, selected)
+            if qualified:
+                raise NoEligiblePicks
             raise RuntimeError('No picks matched a priced live market; no picks published')
 
         tonight_by_name = {normalizePlayerName(r['PLAYER_NAME']): r for r in df_tonight_sheet.to_dict('records')}
@@ -2327,7 +2349,10 @@ IMPORTANT: Return ONLY the JSON array. No markdown, no preamble."""
             print(f"💪 {sc} SMASH | {len(df_picks) - sc} standard")
         else:
             print("⚠️ All picks filtered out.")
+        quality_pool = (nominations, qualified, selected)
 
+    except NoEligiblePicks:
+        print('All qualified picks are research-only. Publishing an empty board.')
     except json.JSONDecodeError as e:
         df_picks = pd.DataFrame()
         PUBLICATION_WARNINGS.append('AI pick generation failed; no picks published from this run')
@@ -2406,6 +2431,9 @@ def safe_upload(sheet_name, df):
             ws = sh.worksheet(sheet_name)
         except gspread.exceptions.WorksheetNotFound:
             ws = sh.add_worksheet(title=sheet_name, rows=1000, cols=150)
+        # Sheets skips null cells. Clear old lineup fields when this run lacks a role.
+        if sheet_name in {'Tonights_Opponent', 'Role_History', 'Prop_EV', 'Under_Research'}:
+            df = df.astype(object).where(df.notna(), '')
         replace_sheet_values(ws, [df.columns.tolist()] + [[clean_cell(v) for v in row] for row in df.values.tolist()])
         if sheet_name == 'Dashboard_Player_Stats':
             ws.resize(rows=max(2, len(df)+1), cols=len(df.columns))
@@ -2518,8 +2546,10 @@ safe_upload('Line_Movers', df_movers)
 
 if not df_picks.empty:
     # Uploading the other tabs can cross a tipoff or a quote expiry.
-    df_picks['PUBLISHED_AT_UTC'] = datetime.now(pytz.UTC).isoformat()
-    df_picks = df_picks[df_picks.apply(lambda r: performance_eligibility(r, NBA_SEASON)[0], axis=1)].copy()
+    release_time = datetime.now(pytz.UTC)
+    df_picks['PUBLISHED_AT_UTC'] = release_time.isoformat()
+    df_picks = df_picks[df_picks.apply(lambda r: performance_eligibility(r, NBA_SEASON)[0]
+        and (r['lean'] != 'UNDER' or lower_open(r, release_time, today_str)), axis=1)].copy()
     df_picks['rank'] = range(1, len(df_picks) + 1)
 
 if not df_picks.empty:
@@ -2552,6 +2582,22 @@ if not df_picks.empty:
         runlog.fail(error)
         publish_status('FAILED')
         raise
+
+if quality_pool is not None:
+    try:
+        import nba_quality_study as quality
+        nominations, qualified, selected = quality_pool
+        prior = cap_qualified_picks(qualify_model_picks(nominations, previous_models, normalizePlayerName,
+                                                      previous_workloads), normalizePlayerName)
+        decisions = quality.snapshots(qualified, selected, df_picks.to_dict('records'), prior,
+                                      previous_workloads, role_roster, today_str, RUN_ID,
+                                      datetime.now(pytz.UTC), normalizePlayerName)
+        added = quality.append(sh, decisions)
+        print(f'Quality study: {added} new pregame captures')
+        runlog.record_write(quality.CAPTURES, added)
+    except Exception as error:
+        runlog.warn(f'Quality capture failed: {type(error).__name__}')
+        print(f'WARNING: quality study not saved: {error}')
 
 try:
     from nba_minutes_challenger import capture, append_history

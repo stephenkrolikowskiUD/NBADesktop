@@ -321,6 +321,14 @@ function seed(status='READY'){
     WORKLOAD_DATE:today,WORKLOAD_CHECKED_AT:stamp,WORKLOAD_VALID_UNTIL:future});
   state.aiPicks[0]={...first,lean:'UNDER'};
   assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
+  Object.assign(state.tonight[0],{WORKLOAD_POLICY:'nba-rotation-v3',WORKLOAD_HISTORY_N:8,
+    WORKLOAD_BASELINE_SINCE:'2026-10-20'});
+  assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
+  state.tonight[0].WORKLOAD_HISTORY_N=7;
+  assert.equal(slips().slips3.length,0);
+  state.tonight[0].WORKLOAD_HISTORY_N=8;
+  state.tonight[0].WORKLOAD_VALID_UNTIL=new Date(Date.now()-1).toISOString();
+  assert.equal(slips().slips3.length,0);
   state.aiPicks=[];
   assert.equal(api.getBestBets().length,0);
   api.render();assert.match(app.innerHTML,/No extra markets were added/);

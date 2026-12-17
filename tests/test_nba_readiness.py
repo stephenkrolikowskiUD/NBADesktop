@@ -35,6 +35,8 @@ class Sheet:
         return self.rows
     def row_values(self, number):
         return self.rows[number - 1] if len(self.rows) >= number else []
+    def col_values(self, number):
+        return [row[number - 1] for row in self.rows]
     def get_all_records(self):
         return [dict(zip(self.rows[0], row)) for row in self.rows[1:]] if self.rows else []
     def resize(self, rows, cols):
@@ -185,7 +187,7 @@ class GraderTests(unittest.TestCase):
 
 
 class EngineTests(unittest.TestCase):
-    def run_engine(self, *, games=True, current_logs=True, logs_fail=False, ai=False, bad_line=False, slate_offset=0, public_source=False, prop_type="PTS", ai_error=None, thin_history=False, existing_book=None, props_failure=False, empty_props=False):
+    def run_engine(self, *, games=True, current_logs=True, logs_fail=False, ai=False, bad_line=False, slate_offset=0, public_source=False, prop_type="PTS", ai_error=None, thin_history=False, existing_book=None, props_failure=False, empty_props=False, lower=False):
         today=datetime.now(ZoneInfo('America/New_York')).date().isoformat()
         target=(datetime.fromisoformat(today)+timedelta(days=slate_offset)).date().isoformat()
         season=season_for_date(today)
@@ -194,6 +196,9 @@ class EngineTests(unittest.TestCase):
         if ai and not thin_history:
             seed=pd.DataFrame([log_row((datetime.fromisoformat(prior)-timedelta(days=i)).date().isoformat(), points=25) for i in range(20)])
         fresh=pd.DataFrame([log_row(today, points=12)]) if current_logs else seed.iloc[:0].copy()
+        if lower:
+            fresh=pd.DataFrame([log_row((datetime.fromisoformat(today)-timedelta(days=i)).date().isoformat(),
+                                        team='LAL', points=6) for i in range(1,11)])
         book=existing_book if existing_book is not None else Workbook(seed)
         roster=pd.DataFrame([{'DISPLAY_FIRST_LAST':'Example Player','TEAM_ABBREVIATION':'LAL'}])
         market_line=2.5 if prop_type=='AST' else 10.5
@@ -233,7 +238,7 @@ class EngineTests(unittest.TestCase):
             stack.enter_context(patch.object(nba_sources,'refresh_seed',return_value=pd.concat([seed,fresh],ignore_index=True)) if public_source else patch.object(nba_sources,'refresh_seed',side_effect=RuntimeError('Fresh NBA logs unavailable')))
             if ai:
                 pick={'rank':1,'player':'Example Player','team':'WRONG','game':'DAL @ ORL',
-                      'prop_type':prop_type,'line':99.5 if bad_line else market_line,'lean':'OVER',
+                      'prop_type':prop_type,'line':99.5 if bad_line else market_line,'lean':'UNDER' if lower else 'OVER',
                       'confidence':'STRONG','rationale':'Fixture only','injury_context':''}
                 model=SimpleNamespace(generate_content=Mock(side_effect=ai_error) if ai_error is not None else lambda **kwargs:SimpleNamespace(text=json.dumps([pick])))
                 stack.enter_context(patch('google.genai.Client',return_value=SimpleNamespace(models=model)))
@@ -293,10 +298,32 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(picks[0]['opponent'],'NYK')
         self.assertEqual(picks[0]['game'],'NYK @ LAL')
         self.assertEqual(picks[0]['matchup'],'NYK @ LAL')
+        self.assertEqual(picks[0]['SELECTION_POLICY'], 'qualified-ev-workload-gated-v3')
+        captures = book.tabs['Quality_Captures'].get_all_records()
+        self.assertEqual([row['GROUP'] for row in captures], ['ACCEPTED', 'PRIOR_RULES'])
+        self.assertEqual(captures[0]['PUBLICATION_ID'], picks[0]['PUBLICATION_ID'])
         self.assertEqual(picks[0]['BOOK'],'draftkings')
         self.assertEqual(picks[0]['MODEL_POLICY'],'nba-symmetric-market-prior-v1')
         self.assertGreaterEqual(picks[0]['MODEL_EV_PCT'],5)
         self.assertEqual(picks[0]['confidence'],'LEAN')
+
+    def test_lower_needs_stable_role_to_reach_verified_board(self):
+        def roles(day, now, starts, dates):
+            row = dict(PLAYER_NAME='Example Player', PLAYER_ID=1, TEAM='LAL', ROLE='BENCH',
+                       ROLE_VERIFIED=True, CONTEXT_VERIFIED=True, SOURCE='fixture', CONFIDENCE='CONFIRMED',
+                       OBSERVED_AT=now.isoformat(), ABSENCES='[]', UNCERTAIN=False)
+            current = dict(row, ROLE_DATE=day, EVIDENCE_KIND='PREGAME_OBSERVATION',
+                           VALID_UNTIL=(now+timedelta(hours=2)).isoformat(), GAME_START=starts['LAL'])
+            return [current]+[dict(row, ROLE_DATE=d, EVIDENCE_KIND='FINAL_LINEUP') for d in dates], []
+        with patch('nba_roles.fetch_roles', side_effect=roles):
+            book,_=self.run_engine(ai=True, lower=True)
+        picks=book.tabs['Daily_Picks'].get_all_records()
+        self.assertEqual([(r['lean'],r['WORKLOAD_STATUS']) for r in picks], [('UNDER','STABLE')])
+        self.assertEqual(book.tabs['Quality_Captures'].get_all_records()[0]['GROUP'], 'ACCEPTED')
+        held,_=self.run_engine(ai=True, lower=True)
+        self.assertNotIn('Daily_Picks',held.tabs)
+        rows=held.tabs['Quality_Captures'].get_all_records()
+        self.assertEqual([(r['GROUP'],r['REASON']) for r in rows], [('REJECTED','WORKLOAD')])
 
     def test_failed_game_keeps_successful_props_and_marks_degraded(self):
         book,_=self.run_engine(ai=True,props_failure=True)

@@ -399,7 +399,7 @@ and its market rankings, current picks and entry builder enforce the same gate.
 An excluded lower is not automatically replaced with an over. Existing grades
 and historical ledger rows are unchanged.
 
-`workload-stability-v2` compares the last three pregame, current-season games
+`nba-rotation-v3` compares the last three pregame, current-season games
 with five to ten earlier games. A minutes change of at least 3 minutes or 15%,
 or an opportunity change of at least 2 or 25%, triggers review. Opportunity is
 FGA + 0.44 FTA + TOV, not official usage percentage. Team/starting-role changes,
@@ -430,12 +430,22 @@ no extra odds requests or new schedule has been added.
 
 A long-term absence is no longer an automatic veto. The most recent eight or
 more consecutive measured games must share today's team, starting role and
-sourced teammate-availability set, with stable minutes/opportunities. The
+material teammate-availability set, with stable minutes/opportunities. The
 comparison stops at the first mismatch or missing observation; it cannot
 cherry-pick older matching games. Official injury uncertainty still overrides
 a lineup roster. New absences and returning teammates therefore require a new
 baseline. NBA historical inactive lists include non-injury absences too; the
 policy deliberately makes no claim about injury causality.
+
+The player must also have played the last three team games. A projected
+lineup may omit inactive players, so official OUTs supplement it. An OUT
+conflicting with a starter or confirmed active lineup fails closed. Unresolved
+rotation statuses remain holds. A reserve flag can be discounted only with
+5-10 sourced bench appearances for that team this season, each under 18
+minutes, both recent-three and sample averages below 12 minutes, and no
+current starting assignment. If combined reserve absences or uncertainty
+reach 15 average minutes, count them again. Apply the same rules to past
+absences. These are safety heuristics, not measured gains.
 
 `WORKLOAD_BASELINE_SINCE` records the start of the comparable stretch (up to
 13 games). Engine estimates and dashboard market rankings use this stretch
@@ -445,7 +455,31 @@ scope. Missing history may still require a warm-up period.
 Context expires after six hours at most; the earlier injury/lineup expiry is
 exported as `WORKLOAD_VALID_UNTIL`. Browser checks fail closed for older feeds,
 wrong dates, absent policies and expired verification. Selection policy is
-`qualified-ev-workload-gated-v2`; the probability formula is unchanged,
+`qualified-ev-workload-gated-v3`; the probability formula is unchanged,
 but its sample is now the comparable-role stretch when available.
 Run `PYTHONDONTWRITEBYTECODE=1 NBA_BACKUP_DIR=/tmp/nba-workload-test-backups python3 -m unittest discover -s tests -p 'test_*.py'`
 and `node --test tests/*.cjs` for regression checks.
+
+### Forward-only NBA quality comparison
+
+The engine appends `Quality_Captures` after publication verification. No
+historical prices or decisions are invented. The grader refreshes
+`Quality_Results` and `Quality_Summary` after captures exist.
+
+- ACCEPTED: actual published picks, graded against the matching verified
+  receipt and Daily_Picks outcome. UNDER / REOPENED isolates lower selections
+  for which the prior workload rule was not stable.
+- REJECTED: market- and model-qualified nominations held for WORKLOAD or
+  DIVERSITY_CAP, not every unselected prop. A lower stays a lower.
+- PRIOR_RULES: replay of the previous workload gate, comparable sample,
+  EV floors and caps on the same nominations. It does not regenerate the AI
+  nominations. This is a comparison, not a live board.
+
+Each group keeps the first pregame book, price and line per event, player,
+market and side. Groups can overlap after refreshes; never add them together.
+Hypothetical outcomes use the grader's final boxes or unique same-day,
+same-team and opponent player logs. Missing evidence stays pending. Net
+units and ROI assume one unit per settled selection including zero-profit
+pushes. Hit percentage excludes pushes. DNPs and pending rows count toward
+neither return nor hit rate. Compare over multiple slates before interpreting
+differences. None of these study rows feed back into rankings.

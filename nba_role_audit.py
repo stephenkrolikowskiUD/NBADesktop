@@ -12,7 +12,7 @@ from pathlib import Path
 from workload_policy import assess, flag
 
 
-def workload_context(logs, player, report, day, now, season):
+def workload_context(logs, player, report, day, now, season, *, rotation=None):
     """Do not infer starting assignments or injury causality from box scores."""
     team = player.get('CURRENT_TEAM') or player.get('TEAM_ABBREVIATION')
     absent = [p.get('player', 'Unknown teammate') for p in report.get('players', [])
@@ -41,6 +41,18 @@ def workload_context(logs, player, report, day, now, season):
                'verified': bool(injury_verified) and str(player.get('LINEUP_VERIFIED')).upper() in {'TRUE', '1'},
                'valid_until': (stamp+timedelta(hours=6)).isoformat() if fresh else '',
                'role': player.get('STARTER_STATUS')}
+    if rotation is not None:
+        from nba_rotation import POLICY, reconcile
+        from role_history import instant
+        note = reconcile(history, context, player, report, rotation)
+        expiry = instant(player.get('LINEUP_VALID_UNTIL'))
+        if expiry and fresh:
+            context['valid_until'] = min(expiry, stamp+timedelta(hours=6)).isoformat()
+        evidence = assess(history, context, day, now, 'NBA')
+        evidence['WORKLOAD_POLICY'] = POLICY
+        evidence['WORKLOAD_CONTEXT'] = note
+        return evidence
+    # Frozen v2 context for the prior-rule comparison.
     if player.get('ROLE_HISTORY_REQUIRED'):
         # Official injury uncertainty always wins over a lineup roster.
         from role_history import names

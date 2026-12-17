@@ -858,6 +858,25 @@ if 'HIT' in df_all.columns:
     print_winning_combo_tracker(df_all, dates_to_grade)
     run_pick_performance_section(df_all, 'NBA')
 
+try:
+    import nba_quality_study as quality
+    captures = sh.worksheet(quality.CAPTURES).get_all_records()
+    if captures:
+        if not player_logs:
+            raise ValueError('No player logs; retaining previous quality results')
+        results, summary = quality.report(captures, player_logs, df_all.to_dict('records'),
+                                          today_str, box_lookup.values(), quality.previous_results(sh))
+        for tab, rows in [(quality.RESULTS, results), (quality.SUMMARY, summary)]:
+            if not pick_perf_safe_upload(sh, tab, pd.DataFrame(rows)):
+                raise RuntimeError('Could not publish ' + tab)
+            runlog.record_write(tab, len(rows))
+        print('NBA quality comparison:', {r['GROUP']: r['PICKS'] for r in summary if r['DIMENSION'] == 'ALL'})
+except gspread.exceptions.WorksheetNotFound:
+    print('NBA quality study has not captured a slate yet.')
+except Exception as error:
+    runlog.warn(f'Quality report failed: {type(error).__name__}')
+    print(f'WARNING: quality comparison failed: {error}')
+
 # Keep the exit handler for earlier crashes only. A failed verification must
 # stop the workflow, not trigger another blind append during shutdown.
 atexit.unregister(runlog.finalize_and_write)
