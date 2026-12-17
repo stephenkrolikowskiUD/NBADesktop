@@ -12,7 +12,7 @@ from pathlib import Path
 from workload_policy import assess, flag
 
 
-def workload_context(logs, player, report, day, now, season, *, rotation=None):
+def workload_context(logs, player, report, day, now, season, *, rotation=None, prior=False):
     """Do not infer starting assignments or injury causality from box scores."""
     team = player.get('CURRENT_TEAM') or player.get('TEAM_ABBREVIATION')
     absent = [p.get('player', 'Unknown teammate') for p in report.get('players', [])
@@ -42,14 +42,15 @@ def workload_context(logs, player, report, day, now, season, *, rotation=None):
                'valid_until': (stamp+timedelta(hours=6)).isoformat() if fresh else '',
                'role': player.get('STARTER_STATUS')}
     if rotation is not None:
-        from nba_rotation import POLICY, reconcile
+        from nba_rotation import POLICY, PRIOR_POLICY, reconcile
         from role_history import instant
-        note = reconcile(history, context, player, report, rotation)
+        context['rotation_v4'] = not prior
+        note = reconcile(history, context, player, report, rotation, prior=prior)
         expiry = instant(player.get('LINEUP_VALID_UNTIL'))
         if expiry and fresh:
             context['valid_until'] = min(expiry, stamp+timedelta(hours=6)).isoformat()
         evidence = assess(history, context, day, now, 'NBA')
-        evidence['WORKLOAD_POLICY'] = POLICY
+        evidence['WORKLOAD_POLICY'] = PRIOR_POLICY if prior else POLICY
         evidence['WORKLOAD_CONTEXT'] = note
         return evidence
     # Frozen v2 context for the prior-rule comparison.

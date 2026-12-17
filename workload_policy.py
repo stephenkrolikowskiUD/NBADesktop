@@ -29,7 +29,8 @@ def assess(history, context, day, now, sport):
     Context is not inferred from output stats. Missing verification fails closed.
     Thresholds are conservative review flags, not fitted winning-pick rules.
     """
-    unknown, changed = [], []
+    unknown, changed, over_holds = [], [], []
+    rotation = context.get('rotation_v4') and sport == 'NBA'
     by_day = {}
     duplicate = False
     for row in history:
@@ -76,17 +77,26 @@ def assess(history, context, day, now, sport):
         unknown.append('Need three recent and five earlier measured workload games')
     elif abs(recent-earlier) >= max(3 if sport == 'NBA' else 2, .15*earlier):
         changed.append('Recent minutes differ materially from the earlier role')
+        if recent < earlier:
+            over_holds.append('Reduced minutes')
     team = str(context.get('team') or '').strip()
     if not team or any(not r.get('team') for r in rows):
         unknown.append('Team identity incomplete')
     elif any(r['team'] != team for r in rows):
         changed.append('Team change in comparison history')
+    if rotation and context.get('rotation_change'):
+        changed.append(context['rotation_change'])
     if context.get('teammate_absences') and absences != [] and not baseline_since:
-        changed.append('Teammate absence or uncertainty may redistribute workload')
+        if not rotation:
+            changed.append('Teammate absence or uncertainty may redistribute workload')
+        elif rows and flag(rows[0].get('context_verified')) and names(rows[0].get('absences')) is not None:
+            if set(absences) - set(names(rows[0]['absences'])):
+                changed.append('New teammate absence relative to last appearance')
     if flag(context.get('teammate_uncertain')):
-        changed.append('Teammate availability remains uncertain')
+        (unknown if rotation else changed).append('Teammate availability remains uncertain')
     if flag(context.get('returning')) or flag(context.get('restricted')):
         changed.append('Returning player or restricted workload')
+        over_holds.append('Return or restriction')
     try:
         stamp = datetime.fromisoformat(str(context.get('checked_at', '')).replace('Z', '+00:00'))
         fresh = stamp.tzinfo is not None and now.tzinfo is not None and 0 <= (now-stamp).total_seconds() <= 6*3600
@@ -110,6 +120,9 @@ def assess(history, context, day, now, sport):
         unknown.append('Current and historical starting role or line assignment unavailable')
     elif any(str(r['role']).upper() != role for r in rows):
         changed.append('Starting role or line assignment changed')
+    if (rotation and role == 'BENCH' and flag(context.get('verified')) and len(rows) >= 3
+            and all(r.get('role') == 'STARTER' and flag(r.get('context_verified')) for r in rows[:3])):
+        over_holds.append('Moved to bench')
     if sport == 'NHL' and not flag(context.get('goalie')):
         unit = str(context.get('pp_unit') or '').strip().upper()
         if not unit or unit in {'UNKNOWN', 'TBD'} or any(not r.get('pp_unit') for r in rows):
@@ -124,16 +137,25 @@ def assess(history, context, day, now, sport):
             new, old = sum(opportunity[:3])/3, sum(opportunity[3:])/len(opportunity[3:])
             if abs(new-old) >= max(2, .25*old):
                 changed.append('Recent opportunities differ materially from the earlier role')
+                if new < old:
+                    over_holds.append('Reduced opportunities')
     status = 'CHANGING' if changed else 'UNKNOWN' if unknown else 'STABLE'
     if status != 'STABLE' and context.get('source_note'):
         unknown.append(str(context['source_note']))
-    return dict(zip(FIELDS, [POLICY, status, '; '.join(changed+unknown) or 'Comparable workload and verified context',
+    if rotation and over_holds:
+        changed.append('Over held: ' + ', '.join(over_holds))
+    result = dict(zip(FIELDS, [POLICY, status, '; '.join(changed+unknown) or 'Comparable workload and verified context',
                             recent, earlier, len(rows), now.isoformat(), day,
                             valid_until.isoformat() if valid_until else '',
                             baseline_since, context_note]))
+    if rotation:
+        result['OVER_RECOMMENDATION_STATUS'] = 'RESEARCH_ONLY' if over_holds else 'ELIGIBLE'
+    return result
 
 
 def classify(row, workload):
     side = str(row.get('lean', '')).upper()
     blocked = side in {'UNDER', 'FADE'} and workload.get('WORKLOAD_STATUS') != 'STABLE'
+    if side == 'OVER' and workload.get('OVER_RECOMMENDATION_STATUS') == 'RESEARCH_ONLY':
+        blocked = True
     return {**row, **workload, 'RECOMMENDATION_STATUS': 'RESEARCH_ONLY' if blocked else 'ELIGIBLE'}

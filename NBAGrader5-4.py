@@ -870,7 +870,11 @@ try:
             if not pick_perf_safe_upload(sh, tab, pd.DataFrame(rows)):
                 raise RuntimeError('Could not publish ' + tab)
             runlog.record_write(tab, len(rows))
-        print('NBA quality comparison:', {r['GROUP']: r['PICKS'] for r in summary if r['DIMENSION'] == 'ALL'})
+        for comparison in dict.fromkeys(r['COMPARISON'] for r in summary):
+            for side in ('OVER', 'UNDER'):
+                print('NBA quality comparison:', comparison, side, {
+                    r['GROUP']: r['PICKS'] for r in summary if r['COMPARISON'] == comparison
+                    and r['DIMENSION'] == 'lean' and r['SEGMENT'] == side})
 except gspread.exceptions.WorksheetNotFound:
     print('NBA quality study has not captured a slate yet.')
 except Exception as error:

@@ -6,11 +6,13 @@ from statistics import mean
 from role_history import instant, names, norm
 from workload_policy import flag, number
 
-POLICY = 'nba-rotation-v3'
-SELECTION_POLICY = 'qualified-ev-workload-gated-v3'
+PRIOR_POLICY = 'nba-rotation-v3'
+PRIOR_SELECTION_POLICY = 'qualified-ev-workload-gated-v3'
+POLICY = 'nba-rotation-v4'
+SELECTION_POLICY = 'qualified-ev-workload-gated-v4'
 
 
-def team_profiles(logs, roster, day, season):
+def team_profiles(logs, roster, day, season, roles=(), *, prior=False):
     """Unknown players are never presumed to be low-impact reserves."""
     by_player = defaultdict(list)
     dates = defaultdict(set)
@@ -34,7 +36,7 @@ def team_profiles(logs, roster, day, season):
         if player.get('STARTER_STATUS') == 'STARTER':
             profile['starters'].add(key)
             continue
-        sample = sorted(by_player[team, key], key=lambda r: str(r['GAME_DATE']), reverse=True)[:10]
+        sample = sorted(by_player.get((team, key), ()), key=lambda r: str(r['GAME_DATE']), reverse=True)[:10]
         if (len(sample) < 5 or len({str(r['GAME_DATE'])[:10] for r in sample}) != len(sample)
                 or len({str(r.get('PLAYER_ID')) for r in sample}) != 1
                 or not all(r.get('STARTER_STATUS') == 'BENCH' and flag(r.get('ROLE_CONTEXT_VERIFIED'))
@@ -44,10 +46,89 @@ def team_profiles(logs, roster, day, season):
         if (all(m is not None and 0 < m < 18 for m in minutes)
                 and max(mean(minutes), mean(minutes[:3])) < 12):
             profile['fringe'][key] = max(mean(minutes), mean(minutes[:3]))
+    if not prior:
+        _rotation_evidence(profiles, dates, by_player, roster, roles)
     return profiles
 
 
-def reconcile(history, context, player, report, profile):
+def _rotation_evidence(profiles, dates, by_player, roster, roles):
+    """Use played team, never current roster team, to attribute historical minutes."""
+    members, teams, ids = defaultdict(set), defaultdict(set), defaultdict(set)
+    labels = {}
+    totals, appearances = defaultdict(dict), defaultdict(set)
+    inactive, dressed = defaultdict(set), defaultdict(set)
+    invalid = set()
+    for row in roster:
+        members[row.get('CURRENT_TEAM')].add(norm(row.get('PLAYER_NAME')))
+    for (team, key), games in by_player.items():
+        labels[key] = str(games[0].get('PLAYER_NAME') or key)
+        for game in games:
+            d = str(game['GAME_DATE'])[:10]
+            minutes = number(game.get('MIN'))
+            if minutes is None or minutes < 0 or d in appearances[team, key]:
+                invalid.add(key)
+            if not minutes or minutes <= 0:
+                continue
+            teams[key].add(team)
+            ids[key].add(str(game.get('PLAYER_ID') or ''))
+            appearances[team, key].add(d)
+            totals[team, d][key] = minutes
+    for row in roles:
+        team, d = row.get('TEAM'), str(row.get('ROLE_DATE'))
+        if (row.get('EVIDENCE_KIND') != 'FINAL_LINEUP' or d not in dates.get(team, ())
+                or not flag(row.get('CONTEXT_VERIFIED')) or not flag(row.get('ROLE_VERIFIED'))):
+            continue
+        inactive[team, d].update(names(row.get('ABSENCES')) or [])
+        if row.get('ROLE') == 'BENCH':
+            dressed[team, d].add(norm(row.get('PLAYER_NAME')))
+
+    for team, profile in profiles.items():
+        if not members[team]:
+            continue
+        window = sorted(dates[team], reverse=True)[:8]
+        departures, arrivals, off_rotation = set(), set(), set()
+        profile.update(window=window, departures=departures, arrivals=arrivals, labels=labels,
+                       off_rotation=off_rotation, incoming=set(), spot={}, returning=set())
+        for key in members[team] | {k for d in window for k in totals[team, d]}:
+            unique = len(ids[key]) == 1 and not ids[key].intersection({'', 'nan'}) and key not in invalid
+            games = [r for r in by_player.get((team, key), [])
+                     if str(r['GAME_DATE'])[:10] in window and (number(r.get('MIN')) or 0) > 0]
+            if key in members[team] and unique and team not in teams[key] and not by_player.get((team, key)):
+                profile['incoming'].add(key)
+            if games:
+                minutes = [float(r['MIN']) for r in games]
+                rotation = (max(minutes) >= 18 or mean(minutes) >= 12
+                            or any(r.get('STARTER_STATUS') == 'STARTER' for r in games))
+                if rotation and key not in members[team]:
+                    departures.add(key)
+                if (rotation and teams[key] - {team} and
+                        any(str(r['GAME_DATE'])[:10] >= window[-1] for other in teams[key] - {team}
+                            for r in by_player[other, key])):
+                    arrivals.add(key)
+            # A missing stat line alone is not evidence of a DNP. Require a
+            # sourced inactive or a final bench listing and a complete team box.
+            if (len(window) != 8 or key in profile['starters'] or key not in members[team]
+                    or key in invalid or len(ids[key]) > 1):
+                continue
+            if not all((key in inactive[team, d] and key not in totals[team, d] and key not in dressed[team, d]) or
+                       (key not in inactive[team, d] and key in dressed[team, d]
+                        and sum(totals[team, d].values()) >= 230)
+                       for d in window):
+                continue
+            if not games:
+                off_rotation.add(key)
+                if any(r.get('STARTER_STATUS') == 'STARTER' or (number(r.get('MIN')) or 0) >= 18
+                       for r in by_player.get((team, key), [])):
+                    profile['returning'].add(key)
+            elif (unique and len(games) < 5 and max(minutes) < 12
+                  and not any(r.get('STARTER_STATUS') == 'STARTER' or (number(r.get('MIN')) or 0) >= 18
+                              for r in by_player[team, key])
+                  and all(r.get('STARTER_STATUS') == 'BENCH' and flag(r.get('ROLE_CONTEXT_VERIFIED'))
+                          for r in games)):
+                profile['spot'][key] = max(minutes)
+
+
+def reconcile(history, context, player, report, profile, *, prior=False):
     """Reconcile official outs with incomplete projected inactive lists.
 
     Apply the same reserve exclusions to today and every historical game.
@@ -65,6 +146,7 @@ def reconcile(history, context, player, report, profile):
                 and instant(player.get('LINEUP_VALID_UNTIL')) is not None)
     outs = set(absent or [])
     uncertain = set()
+    pending, incoming = set(), set()
     seen = set()
     for row in report.get('players', []):
         if row.get('team') != team:
@@ -79,13 +161,48 @@ def reconcile(history, context, player, report, profile):
             if key in starters or (confidence == 'CONFIRMED' and key not in outs):
                 verified = False
             outs.add(key)
+            if not prior and 'trade pending' in str(row.get('detail', '')).lower():
+                if key in profile.get('incoming', set()) and key not in starters:
+                    incoming.add(key)
+                else:
+                    pending.add(key)
         elif status != 'AVAILABLE' or flag(row.get('minutes_restricted')):
             uncertain.add(key)
         elif key in outs:
             verified = False
 
     # Several small absences together can still move a rotation materially.
-    fringe = profile.get('fringe', {})
+    fringe = dict(profile.get('fringe', {}))
+    note = ''
+    if not prior:
+        fringe.update(profile.get('spot', {}))
+        # Pending imports who never played here do not vacate local minutes.
+        # A departing rotation player or a newly active acquisition still matters.
+        outs -= incoming
+        departures = profile.get('departures', set())
+        arrivals = profile.get('arrivals', set()) | (profile.get('incoming', set()) - outs - incoming)
+        returns = profile.get('returning', set()) - outs - uncertain - {subject}
+        changes = []
+        for label, keys in [('Recent rotation departure', departures), ('New arrival', arrivals),
+                            ('Unresolved trade', pending), ('Potential rotation return', returns)]:
+            if keys:
+                changes.append(label + ': ' + ', '.join(profile['labels'].get(k, k) for k in sorted(keys)))
+        if changes:
+            context['rotation_change'] = '; '.join(changes)
+        idle = (profile.get('off_rotation', set()) & outs) - uncertain - {subject}
+        spot = set(profile.get('spot', {})) - {subject}
+        historical = {name for row in history for name in (names(row['absences']) or [])}
+        if idle or spot.intersection(outs | uncertain | historical):
+            window = set(profile['window'])
+            for row in history:
+                if str(row['date'])[:10] not in window:
+                    # Do not project eight-game inactivity into older history.
+                    row['context_verified'] = False
+                elif (old := names(row['absences'])) is not None:
+                    row['absences'] = sorted(set(old) - idle)
+            outs -= idle
+        note = (f'; {len(idle)} established outs; {len(incoming)} incoming trade outs excluded; '
+                f'{len(departures)} recent departures; {len(arrivals)} arrivals; {len(pending)} unresolved trades')
     ignored = set(fringe) - starters - {subject}
     def material(missing):
         minor = ignored.intersection(missing)
@@ -105,17 +222,19 @@ def reconcile(history, context, player, report, profile):
                    teammate_absences=sorted(outs & material_now),
                    teammate_uncertain=flag(player.get('TEAMMATE_UNCERTAIN')) or bool(uncertain & material_now))
     return (f'{confidence or "MISSING"} lineup; {len(outs & material_now)} rotation outs; '
-            f'{len(uncertain & material_now)} unresolved; {len(affected - material_now)} reserve flags discounted')
+            f'{len(uncertain & material_now)} unresolved; {len(affected - material_now)} reserve flags discounted'
+            f'{note}')
 
 
-def lower_open(row, now, day):
+def lower_open(row, now, day, *, prior=False):
     """Recheck both evidence clocks after model generation and sheet uploads."""
     checked, until = instant(row.get('WORKLOAD_CHECKED_AT')), instant(row.get('WORKLOAD_VALID_UNTIL'))
     try:
         baseline = date.fromisoformat(str(row.get('WORKLOAD_BASELINE_SINCE')))
     except ValueError:
         return False
-    return bool(row.get('WORKLOAD_POLICY') == POLICY and row.get('WORKLOAD_STATUS') == 'STABLE'
+    return bool(row.get('WORKLOAD_POLICY') == (PRIOR_POLICY if prior else POLICY)
+                and row.get('WORKLOAD_STATUS') == 'STABLE'
                 and row.get('WORKLOAD_DATE') == day and (number(row.get('WORKLOAD_HISTORY_N')) or 0) >= 8
                 and baseline.isoformat() < day
                 and checked and until and checked <= now < until and now-checked < timedelta(hours=6))

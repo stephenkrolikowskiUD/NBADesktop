@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 
 from nba_readiness import is_actionable_player, performance_eligibility, season_for_date, selection_key
-from nba_rotation import SELECTION_POLICY
+from nba_rotation import PRIOR_SELECTION_POLICY, SELECTION_POLICY
 from role_history import instant, norm
 from workload_policy import number
 
@@ -17,14 +17,15 @@ FIELDS = ('KEY', 'GROUP', 'REASON', 'DATE', 'RUN_ID', 'CAPTURED_AT', 'EVENT_ID',
 
 def sample_key(row):
     # One first quote per group, not another observation after every refresh.
-    return '|'.join([row['GROUP'], row['DATE'], str(row['EVENT_ID']), norm(row['player']),
+    prefix = 'V4|' if row['SELECTION_POLICY'] == SELECTION_POLICY else ''
+    return prefix + '|'.join([row['GROUP'], row['DATE'], str(row['EVENT_ID']), norm(row['player']),
                      row['prop_type'], row['lean']])
 
 
 def valid(row):
     proposed = dict(row, MARKET_VALIDATED=True, PUBLISHED_AT_UTC=row['CAPTURED_AT'])
     return (row['GROUP'] in GROUPS and row['KEY'] == sample_key(row)
-            and row['SELECTION_POLICY'] == SELECTION_POLICY and row['RUN_ID']
+            and row['SELECTION_POLICY'] in (PRIOR_SELECTION_POLICY, SELECTION_POLICY) and row['RUN_ID']
             and row['team'] and row['opponent'] and row['team'] != row['opponent']
             and norm(row['player']) and row['prop_type']
             and performance_eligibility(proposed, season_for_date(row['DATE']))[0])
@@ -35,20 +36,27 @@ def snapshots(qualified, selected, published, prior, previous_workloads, roster,
     players = defaultdict(list)
     for player in roster:
         players[normalize(player['PLAYER_NAME'])].append(player)
-    selected_keys = {selection_key(p, normalize) for p in selected}
+    def quote(p):
+        return (selection_key(dict(p, DATE=day), normalize), number(p['ODDS']), p['QUOTE_TIME'])
+    selected_keys = {quote(p) for p in selected}
+    prior_keys = {quote(p) for p in prior}
+    published_keys = {quote(p) for p in published}
+    not_published = selected_keys - published_keys
     inputs = []
     for pick in published:
         if not pick.get('PUBLICATION_ID') or pick['RUN_ID'] != run_id or pick['DATE'] != day:
             raise ValueError('Quality publication identity mismatch')
-        inputs.append(('ACCEPTED', 'PUBLISHED', pick, pick['rank']))
+        inputs.append(('ACCEPTED', 'BOTH' if quote(pick) in prior_keys else 'V4_ONLY', pick, pick['rank']))
     for pick in qualified:
-        if selection_key(pick, normalize) in selected_keys:
+        if quote(pick) in selected_keys:
             # A failed or expired publication is not a workload rejection.
             continue
         reason = 'WORKLOAD' if pick['RECOMMENDATION_STATUS'] == 'RESEARCH_ONLY' else 'DIVERSITY_CAP'
         inputs.append(('REJECTED', reason, pick, ''))
     for rank, pick in enumerate(prior, 1):
-        inputs.append(('PRIOR_RULES', 'V2_REPLAY', pick, rank))
+        if quote(pick) in not_published:
+            continue  # A failed publication is not a policy difference.
+        inputs.append(('PRIOR_RULES', 'BOTH' if quote(pick) in published_keys else 'V3_ONLY', pick, rank))
 
     rows = []
     for group, reason, pick, rank in inputs:
@@ -193,15 +201,26 @@ def report(captures, logs, published, today, boxes=(), previous=()):
                             PUSHES=counts['PUSH'], PENDING=counts['PENDING'], DNP=counts['DNP'],
                             HIT_PCT=100*counts['YES']/decisive if decisive else '',
                             NET_UNITS=net, ROI_PCT=100*net/settled if settled else '',
-                            NOTE='First price per group. Groups may overlap. Only ACCEPTED was published.'))
+                            NOTE='First price per group. Groups may overlap. Only ACCEPTED was published.',
+                            COMPARISON=comparison))
 
-    for group in GROUPS:
-        rows = [r for r in results if r['GROUP'] == group]
+    def summarize_group(group, rows):
         summarize(group, 'ALL', 'ALL', rows)
-        for dimension in ('lean', 'REASON', 'WORKLOAD_STATUS', 'prop_type'):
+        for side in ('OVER', 'UNDER'):
+            side_rows = [r for r in rows if r['lean'] == side]
+            summarize(group, 'lean', side, side_rows)
+            if comparison == 'V4 vs V3':
+                for reason in sorted({r['REASON'] for r in side_rows}):
+                    summarize(group, side, reason, [r for r in side_rows if r['REASON'] == reason])
+        for dimension in ('REASON', 'WORKLOAD_STATUS', 'prop_type'):
             for label in sorted({r[dimension] for r in rows}):
                 summarize(group, dimension, label, [r for r in rows if r[dimension] == label])
         if group == 'ACCEPTED':
             summarize(group, 'UNDER', 'REOPENED', [r for r in rows if r['lean'] == 'UNDER'
                                                   and r['PRIOR_WORKLOAD'] != 'STABLE'])
+    for policy, comparison in ((SELECTION_POLICY, 'V4 vs V3'), (PRIOR_SELECTION_POLICY, 'V3 vs V2')):
+        cohort = [r for r in results if r['SELECTION_POLICY'] == policy]
+        if cohort:
+            for group in GROUPS:
+                summarize_group(group, [r for r in cohort if r['GROUP'] == group])
     return results, summary

@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from nba_role_audit import workload_context
 from nba_rotation import lower_open, team_profiles
+from workload_policy import classify
 
 
 class RotationTests(unittest.TestCase):
@@ -26,10 +27,11 @@ class RotationTests(unittest.TestCase):
         self.report = dict(official=True, source='test', reported_at=self.now.isoformat(),
                            submitted_teams=['BOS'], slate_date=self.day, players=[])
 
-    def evaluate(self):
-        profiles = team_profiles(self.logs+self.bench, [self.player,self.reserve], self.day, self.season)
+    def evaluate(self, *, prior=False, roles=(), extra=()):
+        profiles = team_profiles(self.logs+self.bench+list(extra), [self.player,self.reserve],
+                                 self.day, self.season, roles, prior=prior)
         return workload_context(self.logs, self.player, self.report, self.day, self.now,
-                                self.season, rotation=profiles['BOS'])
+                                self.season, rotation=profiles['BOS'], prior=prior)
 
     def test_fringe_uncertainty_and_historical_churn(self):
         self.report['players'] = [dict(team='BOS', player='Reserve', status='QUESTIONABLE')]
@@ -39,10 +41,92 @@ class RotationTests(unittest.TestCase):
         self.assertIn('1 reserve flags discounted', role['WORKLOAD_CONTEXT'])
         self.assertFalse(lower_open(role, self.now + timedelta(hours=4), self.day))
         self.bench[-1]['MIN'] = 28
-        self.assertEqual(self.evaluate()['WORKLOAD_STATUS'], 'CHANGING')
+        self.assertEqual(self.evaluate()['WORKLOAD_STATUS'], 'UNKNOWN')
+        self.assertEqual(self.evaluate(prior=True)['WORKLOAD_STATUS'], 'CHANGING')
         self.bench[-1]['MIN'] = 7
         self.reserve['STARTER_STATUS'] = 'STARTER'
+        self.assertEqual(self.evaluate()['WORKLOAD_STATUS'], 'UNKNOWN')
+
+    def test_trade_pending_import_is_not_a_vacated_role(self):
+        self.report['players'] = [dict(team='BOS', player='Reserve', status='OUT', detail='Trade Pending')]
+        self.bench = [dict(r, TEAM_ABBREVIATION='LAC', MIN=28) for r in self.bench]
+        self.assertTrue(lower_open(self.evaluate(), self.now, self.day))
+        self.assertIn('1 incoming trade outs excluded', self.evaluate()['WORKLOAD_CONTEXT'])
+        self.assertNotEqual(self.evaluate(prior=True)['WORKLOAD_STATUS'], 'STABLE')
+        self.assertFalse(lower_open(self.evaluate(prior=True), self.now, self.day))
+        departed = dict(self.logs[-1], PLAYER_NAME='Former', PLAYER_ID=3)
+        self.assertIn('departure', self.evaluate(extra=[departed])['WORKLOAD_REASON'])
+        self.assertFalse(lower_open(self.evaluate(extra=[departed]), self.now, self.day))
+        self.report['players'].clear()
         self.assertEqual(self.evaluate()['WORKLOAD_STATUS'], 'CHANGING')
+        self.report['players'] = [dict(team='BOS', player='Reserve', status='OUT', detail='Trade Pending')]
+        self.bench[-1]['TEAM_ABBREVIATION'] = 'BOS'
+        self.assertFalse(lower_open(self.evaluate(), self.now, self.day))
+        self.bench = []
+        self.assertFalse(lower_open(self.evaluate(), self.now, self.day))
+
+    def test_confirmed_nonparticipation_can_bridge_inactive_list_churn(self):
+        self.report['players'] = [dict(team='BOS', player='Reserve', status='OUT')]
+        self.bench = []
+        roles = []
+        # Final roster says inactive in seven games and dressed but unused in one.
+        for row in self.logs[-8:]:
+            row['ROLE_ABSENCES'] = '["Reserve"]'
+            roles.append(dict(TEAM='BOS', ROLE_DATE=row['GAME_DATE'], PLAYER_NAME='Main',
+                              ROLE='STARTER', ABSENCES='["Reserve"]', ROLE_VERIFIED=True,
+                              CONTEXT_VERIFIED=True, EVIDENCE_KIND='FINAL_LINEUP'))
+        self.logs[-2]['ROLE_ABSENCES'] = '[]'
+        roles[-2].update(PLAYER_NAME='Reserve', ROLE='BENCH', ABSENCES='[]')
+        box = [dict(self.logs[-2], PLAYER_NAME=f'Other{i}', PLAYER_ID=i+3, MIN=34) for i in range(6)]
+        self.assertFalse(lower_open(self.evaluate(roles=roles), self.now, self.day))
+        # The other players are current members, not departures.
+        roster = [self.player,self.reserve]+[dict(CURRENT_TEAM='BOS',PLAYER_NAME=r['PLAYER_NAME']) for r in box]
+        def evidence():
+            profile = team_profiles(self.logs+box, roster, self.day, self.season, roles)['BOS']
+            return workload_context(self.logs,self.player,self.report,self.day,self.now,self.season,rotation=profile)
+        self.assertTrue(lower_open(evidence(), self.now, self.day))
+        self.assertEqual(evidence()['WORKLOAD_HISTORY_N'],8)
+        self.assertIn('1 established outs',evidence()['WORKLOAD_CONTEXT'])
+        roles[-2]['EVIDENCE_KIND'] = 'PREGAME_OBSERVATION'
+        self.assertFalse(lower_open(evidence(), self.now, self.day))
+        roles[-2]['EVIDENCE_KIND'] = 'FINAL_LINEUP'
+        box.append(dict(self.logs[0], PLAYER_NAME='Reserve', PLAYER_ID=2, MIN=31))
+        self.report['players'][0]['status'] = 'AVAILABLE'
+        self.assertIn('Potential rotation return',evidence()['WORKLOAD_REASON'])
+        self.report['players'][0]['status'] = 'OUT'
+        self.assertTrue(lower_open(evidence(), self.now, self.day))
+        box.pop()
+        box.append(dict(self.logs[-2], PLAYER_NAME='Reserve', PLAYER_ID=2, MIN=7, STARTER_STATUS='BENCH'))
+        self.assertIn('1 reserve flags discounted',evidence()['WORKLOAD_CONTEXT'])
+        self.assertTrue(lower_open(evidence(), self.now, self.day))
+        box.pop()
+        box.append(dict(self.logs[-2], PLAYER_NAME='Reserve', PLAYER_ID=2, MIN=25))
+        self.assertFalse(lower_open(evidence(), self.now, self.day))
+
+    def test_over_holds_are_directional_and_do_not_affect_prior_replay(self):
+        def over(prior=False):
+            return classify({'lean':'OVER'},self.evaluate(prior=prior))['RECOMMENDATION_STATUS']
+        for field, low, high in [('MIN',22,39),('FGA',8,26)]:
+            old = self.logs[-1][field]
+            for row in self.logs[-3:]:
+                row[field] = low
+            self.assertEqual(over(), 'RESEARCH_ONLY')
+            self.assertEqual(over(True), 'ELIGIBLE')
+            for row in self.logs[-3:]:
+                row[field] = high
+            self.assertEqual(over(), 'ELIGIBLE')
+            self.assertEqual(self.evaluate()['WORKLOAD_STATUS'], 'CHANGING')
+            for row in self.logs[-3:]:
+                row[field] = old
+        self.player['STARTER_STATUS'] = 'BENCH'
+        self.assertEqual(over(), 'RESEARCH_ONLY')
+        self.player['STARTER_STATUS'] = 'STARTER'
+        self.player['MINUTES_RESTRICTED'] = True
+        self.assertEqual(over(), 'RESEARCH_ONLY')
+        self.player['MINUTES_RESTRICTED'] = False
+        self.player['LINEUP_VERIFIED'] = False
+        self.assertEqual(over(), 'ELIGIBLE')
+        self.assertFalse(lower_open(self.evaluate(), self.now, self.day))
 
     def test_projected_list_omits_out_but_eight_games_establish_absence(self):
         star = dict(team='BOS', player='Star', status='OUT')

@@ -399,9 +399,9 @@ and its market rankings, current picks and entry builder enforce the same gate.
 An excluded lower is not automatically replaced with an over. Existing grades
 and historical ledger rows are unchanged.
 
-`nba-rotation-v3` compares the last three pregame, current-season games
-with five to ten earlier games. A minutes change of at least 3 minutes or 15%,
-or an opportunity change of at least 2 or 25%, triggers review. Opportunity is
+`nba-rotation-v4` compares the last three pregame, current-season games
+with five to ten earlier games. A minutes change of at least max(3 minutes, 15%),
+or an opportunity change of at least max(2, 25%), triggers review. Opportunity is
 FGA + 0.44 FTA + TOV, not official usage percentage. Team/starting-role changes,
 returning or restricted players, and new absent/uncertain teammates also trigger
 review. Missing measurements or contradictory duplicate logs are unknown.
@@ -428,7 +428,7 @@ Failed history reads never overwrite the saved history. Failed feed requests
 leave affected roles unknown. Existing schedules already include later runs;
 no extra odds requests or new schedule has been added.
 
-A long-term absence is no longer an automatic veto. The most recent eight or
+The most recent eight or
 more consecutive measured games must share today's team, starting role and
 material teammate-availability set, with stable minutes/opportunities. The
 comparison stops at the first mismatch or missing observation; it cannot
@@ -440,12 +440,34 @@ policy deliberately makes no claim about injury causality.
 The player must also have played the last three team games. A projected
 lineup may omit inactive players, so official OUTs supplement it. An OUT
 conflicting with a starter or confirmed active lineup fails closed. Unresolved
-rotation statuses remain holds. A reserve flag can be discounted only with
+rotation statuses remain holds for lowers. Missing context on its own is
+UNKNOWN, not a measured change. A reserve flag can be discounted with
 5-10 sourced bench appearances for that team this season, each under 18
 minutes, both recent-three and sample averages below 12 minutes, and no
 current starting assignment. If combined reserve absences or uncertainty
 reach 15 average minutes, count them again. Apply the same rules to past
 absences. These are safety heuristics, not measured gains.
+
+V4 uses the full current-season logs (including players with fewer than five
+games), not a prior-season fallback, to reconstruct the rotation:
+
+- Over the last eight team games, an established OUT can bridge differences in
+  inactive labels if each game has verified inactivity or a final bench listing
+  without a played line and at least 230 recorded team minutes. Only this window
+  can benefit from the adjustment. A potential return of a former starter or
+  substantial contributor is a separate warning.
+- Spot reserves with 1-4 verified bench appearances under 12 minutes in that
+  window, no season starts or 18-minute game, and sourced evidence for all eight
+  games count against the same combined 15-minute budget at their maximum.
+- An explicit trade-pending OUT with an unambiguous playing history only
+  elsewhere does not cost the new team rotation minutes. Recent rotation
+  departures, arrivals and unresolved trades still block lowers. A departure
+  means absent from the current roster after a start, 18-minute appearance or
+  12-minute average in the last eight team games, not proof of a transaction.
+- Overs go to research for a material drop in minutes or opportunities,
+  a verified move to bench after three starts, return or minutes restriction.
+  This is a workload proxy, not a market-specific projection. Missing role
+  evidence alone does not disqualify an over. Neither side flips automatically.
 
 `WORKLOAD_BASELINE_SINCE` records the start of the comparable stretch (up to
 13 games). Engine estimates and dashboard market rankings use this stretch
@@ -455,7 +477,7 @@ scope. Missing history may still require a warm-up period.
 Context expires after six hours at most; the earlier injury/lineup expiry is
 exported as `WORKLOAD_VALID_UNTIL`. Browser checks fail closed for older feeds,
 wrong dates, absent policies and expired verification. Selection policy is
-`qualified-ev-workload-gated-v3`; the probability formula is unchanged,
+`qualified-ev-workload-gated-v4`; the probability formula is unchanged,
 but its sample is now the comparable-role stretch when available.
 Run `PYTHONDONTWRITEBYTECODE=1 NBA_BACKUP_DIR=/tmp/nba-workload-test-backups python3 -m unittest discover -s tests -p 'test_*.py'`
 and `node --test tests/*.cjs` for regression checks.
@@ -475,8 +497,15 @@ historical prices or decisions are invented. The grader refreshes
   EV floors and caps on the same nominations. It does not regenerate the AI
   nominations. This is a comparison, not a live board.
 
-Each group keeps the first pregame book, price and line per event, player,
-market and side. Groups can overlap after refreshes; never add them together.
+In `Quality_Summary` filter COMPARISON to `V4 vs V3` and DIMENSION to
+`lean` for separate OVER and UNDER counts, hit rates and returns. For changes
+only, use DIMENSION = OVER or UNDER and SEGMENT = V4_ONLY or V3_ONLY.
+BOTH identifies the same selection and quote on both boards at capture.
+Earlier `V3 vs V2` captures retain their original keys and grade separately.
+Each policy comparison and group keeps the first pregame book, price and line
+per event, player, market and side. Groups can overlap after refreshes; never
+add them together. A replay is conditional on the actual nominations, not
+an independent run of the old model.
 Hypothetical outcomes use the grader's final boxes or unique same-day,
 same-team and opponent player logs. Missing evidence stays pending. Net
 units and ROI assume one unit per settled selection including zero-profit

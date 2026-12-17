@@ -34,7 +34,7 @@ class QualityTests(unittest.TestCase):
     def test_correct_side_prices_push_and_arms(self):
         rows = self.captures()
         results, summary = quality.report(rows, [self.box], [self.published], self.tomorrow)
-        self.assertEqual([r['REASON'] for r in results], ['PUBLISHED','WORKLOAD','DIVERSITY_CAP','V2_REPLAY'])
+        self.assertEqual([r['REASON'] for r in results], ['V4_ONLY','WORKLOAD','DIVERSITY_CAP','V3_ONLY'])
         self.assertEqual([r['NET_UNITS'] for r in results], [1.25,-1,0,0])
         self.assertEqual([r['ROI_PCT'] for r in summary if r['DIMENSION']=='ALL'], [125,-50,0])
         self.assertEqual(next(r['WINS'] for r in summary if r['SEGMENT']=='REOPENED'), 1)
@@ -56,6 +56,46 @@ class QualityTests(unittest.TestCase):
         changed = [dict(r,ODDS=140) for r in rows]
         self.assertTrue(all(r['HIT']=='PENDING' for r in quality.report(
             changed, [], [], self.tomorrow, previous=results)[0]))
+
+    def test_mixed_versions_same_slate_keep_separate_keys_and_side_reports(self):
+        rows = self.captures()
+        old = [dict(row, SELECTION_POLICY=quality.PRIOR_SELECTION_POLICY,
+                    WORKLOAD_POLICY='nba-rotation-v3') for row in rows]
+        for row in old:
+            row['KEY'] = quality.sample_key(row)
+        old[0]['REASON'] = 'PUBLISHED'
+        old[-1]['REASON'] = 'V2_REPLAY'
+        self.assertTrue(old[0]['KEY'].startswith('ACCEPTED|'))
+        results, summary = quality.report(old+rows, [self.box], [self.published], self.tomorrow)
+        self.assertEqual(len({r['KEY'] for r in results}),8)
+        current = {(r['GROUP'], r['DIMENSION'], r['SEGMENT']): r for r in summary
+                   if r['COMPARISON'] == 'V4 vs V3'}
+        self.assertEqual(current['ACCEPTED','UNDER','V4_ONLY']['ROI_PCT'],125)
+        self.assertEqual(current['PRIOR_RULES','OVER','V3_ONLY']['PUSHES'],1)
+        self.assertEqual(current['REJECTED','UNDER','WORKLOAD']['LOSSES'],1)
+        self.assertEqual(current['ACCEPTED','lean','OVER']['PICKS'],0)
+        self.assertEqual(current['ACCEPTED','ALL','ALL']['PICKS'],1)
+        self.assertEqual({r['COMPARISON'] for r in summary}, {'V4 vs V3','V3 vs V2'})
+
+    def test_both_policies_same_quote_and_unpublished_not_a_rule_difference(self):
+        def capture(published):
+            return quality.snapshots([self.pick], [self.pick], published, [self.pick],
+                                     {'player':{'WORKLOAD_STATUS':'STABLE'}}, self.roster,
+                                     self.day,'run',self.now,str.lower)
+        self.assertEqual([r['REASON'] for r in capture([self.published])],['BOTH','BOTH'])
+        self.assertEqual(capture([]),[])
+
+    def test_over_reduction_tracks_workload_rejection_and_old_board_at_same_price(self):
+        held = dict(self.cap, WORKLOAD_STATUS='CHANGING', RECOMMENDATION_STATUS='RESEARCH_ONLY')
+        rows = quality.snapshots([held], [], [], [self.cap], {}, self.roster,
+                                 self.day,'run',self.now,str.lower)
+        self.assertEqual([(r['GROUP'],r['REASON']) for r in rows],
+                         [('REJECTED','WORKLOAD'),('PRIOR_RULES','V3_ONLY')])
+        results,summary = quality.report(rows,[dict(self.box,AST=5)],[],self.tomorrow)
+        for row in results:
+            self.assertAlmostEqual(row['NET_UNITS'],100/120)
+        self.assertEqual(next(r['WINS'] for r in summary
+                              if r['DIMENSION']=='OVER' and r['SEGMENT']=='V3_ONLY'),1)
 
     def test_refresh_does_not_overwrite_original_and_bad_evidence_rejected(self):
         rows = self.captures()

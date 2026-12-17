@@ -298,7 +298,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(picks[0]['opponent'],'NYK')
         self.assertEqual(picks[0]['game'],'NYK @ LAL')
         self.assertEqual(picks[0]['matchup'],'NYK @ LAL')
-        self.assertEqual(picks[0]['SELECTION_POLICY'], 'qualified-ev-workload-gated-v3')
+        self.assertEqual(picks[0]['SELECTION_POLICY'], 'qualified-ev-workload-gated-v4')
         captures = book.tabs['Quality_Captures'].get_all_records()
         self.assertEqual([row['GROUP'] for row in captures], ['ACCEPTED', 'PRIOR_RULES'])
         self.assertEqual(captures[0]['PUBLICATION_ID'], picks[0]['PUBLICATION_ID'])

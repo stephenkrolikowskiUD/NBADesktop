@@ -317,12 +317,18 @@ function seed(status='READY'){
   state.tonight[0].STATUS='OUT';
   assert.equal(slips().slips3.length,0);
   state.tonight[0].STATUS='AVAILABLE';
+  state.tonight[0].OVER_RECOMMENDATION_STATUS='RESEARCH_ONLY';
+  assert.equal(api.getBestBets().length,2);
+  assert.equal(slips().slips3.length,0);
+  state.tonight[0].OVER_RECOMMENDATION_STATUS='ELIGIBLE';
   Object.assign(state.tonight[0],{WORKLOAD_POLICY:'workload-stability-v2',WORKLOAD_STATUS:'STABLE',
     WORKLOAD_DATE:today,WORKLOAD_CHECKED_AT:stamp,WORKLOAD_VALID_UNTIL:future});
   state.aiPicks[0]={...first,lean:'UNDER'};
   assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
   Object.assign(state.tonight[0],{WORKLOAD_POLICY:'nba-rotation-v3',WORKLOAD_HISTORY_N:8,
     WORKLOAD_BASELINE_SINCE:'2026-10-20'});
+  assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
+  state.tonight[0].WORKLOAD_POLICY='nba-rotation-v4';
   assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
   state.tonight[0].WORKLOAD_HISTORY_N=7;
   assert.equal(slips().slips3.length,0);
