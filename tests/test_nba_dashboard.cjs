@@ -303,6 +303,17 @@ function seed(status='READY'){
   }
   Object.assign(state,{activeTab:'picks',picksView:'bets',slipLegs:'3'});
   api.render();assert.match(app.innerHTML,/FD -112/);assert.doesNotMatch(app.innerHTML,/Players of the Day|Lowers: research only/);
+  assert.match(app.innerHTML,/Featured · Top 3/);
+  state.aiPicks.push(published[3]);
+  state.tonight[0].TRADE_STATUS='OBSERVATION_ONLY';
+  assert.equal(api.getBestBets().map(b=>b.rank).join(','),'2,3,4');
+  api.render();
+  const [featured,more]=app.innerHTML.split('More engine picks');
+  assert.doesNotMatch(featured,/>#4</);
+  assert.match(more,/>#4</);
+  state.aiPicks.pop();
+  assert.equal(slips().slips3.length,0);
+  delete state.tonight[0].TRADE_STATUS;
   state.picksView='slips';api.render();assert.match(app.innerHTML,/Rank sum: 6/);
   const first=state.aiPicks[0];
   for(const change of [{ODDS:50},{line:''},{BOOK:''},{lean:'UNDER'},{opponent:'BOS'},
@@ -329,6 +340,11 @@ function seed(status='READY'){
     WORKLOAD_BASELINE_SINCE:'2026-10-20'});
   assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
   state.tonight[0].WORKLOAD_POLICY='nba-rotation-v4';
+  assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
+  state.tonight[0].TRADE_STATUS='RESEARCH_ONLY';
+  assert.equal(slips().slips3.length,0);
+  state.tonight[0].TRADE_STATUS='CLEARED';
+  state.tonight[0].NEW_TEAM_GAMES=8;
   assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
   state.tonight[0].WORKLOAD_HISTORY_N=7;
   assert.equal(slips().slips3.length,0);

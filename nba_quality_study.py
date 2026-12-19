@@ -4,10 +4,15 @@ from collections import Counter, defaultdict
 from nba_readiness import is_actionable_player, performance_eligibility, season_for_date, selection_key
 from nba_rotation import PRIOR_SELECTION_POLICY, SELECTION_POLICY
 from role_history import instant, norm
-from workload_policy import number
+from workload_policy import number, trade_held
 
 CAPTURES, RESULTS, SUMMARY = 'Quality_Captures', 'Quality_Results', 'Quality_Summary'
 GROUPS = ('ACCEPTED', 'REJECTED', 'PRIOR_RULES')
+COMPARISONS = {
+    SELECTION_POLICY: ('V5|', 'V5 vs V4'),
+    PRIOR_SELECTION_POLICY: ('V4|', 'V4 vs V3'),
+    'qualified-ev-workload-gated-v3': ('', 'V3 vs V2'),
+}
 FIELDS = ('KEY', 'GROUP', 'REASON', 'DATE', 'RUN_ID', 'CAPTURED_AT', 'EVENT_ID', 'COMMENCE_TIME',
           'player', 'team', 'opponent', 'prop_type', 'lean', 'line', 'BOOK', 'ODDS', 'QUOTE_TIME',
           'BOARD_RANK', 'PUBLICATION_ID', 'MODEL_EV_PCT', 'WORKLOAD_POLICY', 'WORKLOAD_STATUS',
@@ -17,15 +22,15 @@ FIELDS = ('KEY', 'GROUP', 'REASON', 'DATE', 'RUN_ID', 'CAPTURED_AT', 'EVENT_ID',
 
 def sample_key(row):
     # One first quote per group, not another observation after every refresh.
-    prefix = 'V4|' if row['SELECTION_POLICY'] == SELECTION_POLICY else ''
+    prefix = COMPARISONS[row['SELECTION_POLICY']][0]
     return prefix + '|'.join([row['GROUP'], row['DATE'], str(row['EVENT_ID']), norm(row['player']),
                      row['prop_type'], row['lean']])
 
 
 def valid(row):
     proposed = dict(row, MARKET_VALIDATED=True, PUBLISHED_AT_UTC=row['CAPTURED_AT'])
-    return (row['GROUP'] in GROUPS and row['KEY'] == sample_key(row)
-            and row['SELECTION_POLICY'] in (PRIOR_SELECTION_POLICY, SELECTION_POLICY) and row['RUN_ID']
+    return (row['GROUP'] in GROUPS and row['SELECTION_POLICY'] in COMPARISONS
+            and row['KEY'] == sample_key(row) and row['RUN_ID']
             and row['team'] and row['opponent'] and row['team'] != row['opponent']
             and norm(row['player']) and row['prop_type']
             and performance_eligibility(proposed, season_for_date(row['DATE']))[0])
@@ -46,17 +51,19 @@ def snapshots(qualified, selected, published, prior, previous_workloads, roster,
     for pick in published:
         if not pick.get('PUBLICATION_ID') or pick['RUN_ID'] != run_id or pick['DATE'] != day:
             raise ValueError('Quality publication identity mismatch')
-        inputs.append(('ACCEPTED', 'BOTH' if quote(pick) in prior_keys else 'V4_ONLY', pick, pick['rank']))
+        inputs.append(('ACCEPTED', 'BOTH' if quote(pick) in prior_keys else 'V5_ONLY', pick, pick['rank']))
     for pick in qualified:
         if quote(pick) in selected_keys:
             # A failed or expired publication is not a workload rejection.
             continue
         reason = 'WORKLOAD' if pick['RECOMMENDATION_STATUS'] == 'RESEARCH_ONLY' else 'DIVERSITY_CAP'
+        if trade_held(pick):
+            reason = 'TRADE_HOLD'
         inputs.append(('REJECTED', reason, pick, ''))
     for rank, pick in enumerate(prior, 1):
         if quote(pick) in not_published:
             continue  # A failed publication is not a policy difference.
-        inputs.append(('PRIOR_RULES', 'BOTH' if quote(pick) in published_keys else 'V3_ONLY', pick, rank))
+        inputs.append(('PRIOR_RULES', 'BOTH' if quote(pick) in published_keys else 'V4_ONLY', pick, rank))
 
     rows = []
     for group, reason, pick, rank in inputs:
@@ -67,8 +74,6 @@ def snapshots(qualified, selected, published, prior, previous_workloads, roster,
         if not is_actionable_player(player, now):
             continue
         confidence = player.get('LINEUP_CONFIDENCE', '')
-        if group == 'PRIOR_RULES' and confidence == 'PROJECTED_BENCH':
-            confidence = ''  # v3 never sees current-only inferred roles.
         row = {key: pick.get(key, '') for key in FIELDS}
         row.update(GROUP=group, REASON=reason, DATE=day, RUN_ID=run_id, CAPTURED_AT=now.isoformat(),
                    team=player['CURRENT_TEAM'], opponent=player['TONIGHT_OPP'], BOARD_RANK=rank,
@@ -212,16 +217,18 @@ def report(captures, logs, published, today, boxes=(), previous=()):
         for side in ('OVER', 'UNDER'):
             side_rows = [r for r in rows if r['lean'] == side]
             summarize(group, 'lean', side, side_rows)
-            if comparison == 'V4 vs V3':
+            if comparison != 'V3 vs V2':
                 for reason in sorted({r['REASON'] for r in side_rows}):
                     summarize(group, side, reason, [r for r in side_rows if r['REASON'] == reason])
         for dimension in ('REASON', 'WORKLOAD_STATUS', 'prop_type'):
             for label in sorted({r[dimension] for r in rows}):
                 summarize(group, dimension, label, [r for r in rows if r[dimension] == label])
         if group == 'ACCEPTED':
+            for ranks, low, high in [('1-3', 1, 3), ('4-7', 4, 7), ('8+', 8, float('inf'))]:
+                summarize(group, 'BOARD_RANK', ranks, [r for r in rows if low <= (number(r['BOARD_RANK']) or 0) <= high])
             summarize(group, 'UNDER', 'REOPENED', [r for r in rows if r['lean'] == 'UNDER'
                                                   and r['PRIOR_WORKLOAD'] != 'STABLE'])
-    for policy, comparison in ((SELECTION_POLICY, 'V4 vs V3'), (PRIOR_SELECTION_POLICY, 'V3 vs V2')):
+    for policy, (_, comparison) in COMPARISONS.items():
         cohort = [r for r in results if r['SELECTION_POLICY'] == policy]
         if cohort:
             for group in GROUPS:

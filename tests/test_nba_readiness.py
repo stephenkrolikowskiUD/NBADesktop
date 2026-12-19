@@ -187,14 +187,15 @@ class GraderTests(unittest.TestCase):
 
 
 class EngineTests(unittest.TestCase):
-    def run_engine(self, *, games=True, current_logs=True, logs_fail=False, ai=False, bad_line=False, slate_offset=0, public_source=False, prop_type="PTS", ai_error=None, thin_history=False, existing_book=None, props_failure=False, empty_props=False, lower=False):
+    def run_engine(self, *, games=True, current_logs=True, logs_fail=False, ai=False, bad_line=False, slate_offset=0, public_source=False, prop_type="PTS", ai_error=None, thin_history=False, existing_book=None, props_failure=False, empty_props=False, lower=False, traded=False):
         today=datetime.now(ZoneInfo('America/New_York')).date().isoformat()
         target=(datetime.fromisoformat(today)+timedelta(days=slate_offset)).date().isoformat()
         season=season_for_date(today)
         prior=f'{int(season[:4])-1}-12-01'
         seed=pd.DataFrame([log_row(prior, points=99)])
         if ai and not thin_history:
-            seed=pd.DataFrame([log_row((datetime.fromisoformat(prior)-timedelta(days=i)).date().isoformat(), points=25) for i in range(20)])
+            seed=pd.DataFrame([log_row((datetime.fromisoformat(prior)-timedelta(days=i)).date().isoformat(),
+                                       team='BOS' if traded else 'LAL', points=25) for i in range(20)])
         fresh=pd.DataFrame([log_row(today, points=12)]) if current_logs else seed.iloc[:0].copy()
         if lower:
             fresh=pd.DataFrame([log_row((datetime.fromisoformat(today)-timedelta(days=i)).date().isoformat(),
@@ -298,7 +299,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(picks[0]['opponent'],'NYK')
         self.assertEqual(picks[0]['game'],'NYK @ LAL')
         self.assertEqual(picks[0]['matchup'],'NYK @ LAL')
-        self.assertEqual(picks[0]['SELECTION_POLICY'], 'qualified-ev-workload-gated-v4')
+        self.assertEqual(picks[0]['SELECTION_POLICY'], 'qualified-ev-workload-gated-v5')
         captures = book.tabs['Quality_Captures'].get_all_records()
         self.assertEqual([row['GROUP'] for row in captures], ['ACCEPTED', 'PRIOR_RULES'])
         self.assertEqual(captures[0]['PUBLICATION_ID'], picks[0]['PUBLICATION_ID'])
@@ -306,6 +307,17 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(picks[0]['MODEL_POLICY'],'nba-symmetric-market-prior-v1')
         self.assertGreaterEqual(picks[0]['MODEL_EV_PCT'],5)
         self.assertEqual(picks[0]['confidence'],'LEAN')
+
+    def test_new_team_debut_holds_over_and_preserves_v4_replay(self):
+        book,_ = self.run_engine(ai=True, traded=True)
+        self.assertNotIn('Daily_Picks',book.tabs)
+        market = book.tabs['Prop_EV'].get_all_records()[0]
+        self.assertEqual(market['TRADE_STATUS'],'RESEARCH_ONLY')
+        self.assertEqual(market['BEST_BET'],'')
+        self.assertEqual(market['NEW_TEAM_GAMES'],0)
+        rows = book.tabs['Quality_Captures'].get_all_records()
+        self.assertEqual([(r['GROUP'],r['REASON']) for r in rows],
+                         [('REJECTED','TRADE_HOLD'),('PRIOR_RULES','V4_ONLY')])
 
     def test_lower_needs_stable_role_to_reach_verified_board(self):
         def roles(day, now, starts, dates):

@@ -494,10 +494,33 @@ scope. Missing history may still require a warm-up period.
 Context expires after six hours at most; the earlier injury/lineup expiry is
 exported as `WORKLOAD_VALID_UNTIL`. Browser checks fail closed for older feeds,
 wrong dates, absent policies and expired verification. Selection policy is
-`qualified-ev-workload-gated-v4`; the probability formula is unchanged,
+`qualified-ev-workload-gated-v5`; the probability formula is unchanged,
 but its sample is now the comparable-role stretch when available.
 Run `PYTHONDONTWRITEBYTECODE=1 NBA_BACKUP_DIR=/tmp/nba-workload-test-backups python3 -m unittest discover -s tests -p 'test_*.py'`
 and `node --test tests/*.cjs` for regression checks.
+
+### Team changes and featured picks
+
+V5 adds a selection check, not a new ranking formula. Compare the current
+roster team with pre-slate game teams before choosing the analysis season.
+Count distinct positive-minute dates in the latest current-season stint only.
+An earlier stint with the same team does not count. If no in-season move is
+visible, also check the last retained earlier-season team. These are team
+changes inferred from the logs, not confirmed transactions.
+
+- 0-2 appearances: both sides are research only.
+- 3-7: observation only. NEW_TEAM_MIN averages only minutes with the new team.
+- 8+: require a fresh STABLE baseline entirely in the new stint. Conflicting
+  identities or duplicate box scores remain on hold. Check expiry again when
+  publishing, including overs.
+
+Tonights_Opponent and Prop_EV expose TRADE_STATUS, PREVIOUS_TEAM,
+NEW_TEAM_GAMES, NEW_TEAM_MIN and NEW_TEAM_SINCE. Historical EV on held
+markets remains available for the old-rule replay; it is not a new-team
+forecast. Holds are applied before the existing diversity cap. Best Bets
+features open published ranks 1-3 without promoting later ranks when quotes
+expire. Other eligible picks still publish and grade. See the
+[ranks 4-7 audit](docs/nba-rank-audit-2026-12-19.md).
 
 ### Forward-only NBA quality comparison
 
@@ -508,17 +531,18 @@ historical prices or decisions are invented. The grader refreshes
 - ACCEPTED: actual published picks, graded against the matching verified
   receipt and Daily_Picks outcome. UNDER / REOPENED isolates lower selections
   for which the prior workload rule was not stable.
-- REJECTED: market- and model-qualified nominations held for WORKLOAD or
+- REJECTED: market- and model-qualified nominations held for TRADE_HOLD, WORKLOAD or
   DIVERSITY_CAP, not every unselected prop. A lower stays a lower.
 - PRIOR_RULES: replay of the previous workload gate, comparable sample,
   EV floors and caps on the same nominations. It does not regenerate the AI
   nominations. This is a comparison, not a live board.
 
-In `Quality_Summary` filter COMPARISON to `V4 vs V3` and DIMENSION to
+In `Quality_Summary` filter COMPARISON to `V5 vs V4` and DIMENSION to
 `lean` for separate OVER and UNDER counts, hit rates and returns. For changes
-only, use DIMENSION = OVER or UNDER and SEGMENT = V4_ONLY or V3_ONLY.
+only, use DIMENSION = OVER or UNDER and SEGMENT = V5_ONLY or V4_ONLY.
 BOTH identifies the same selection and quote on both boards at capture.
-Earlier `V3 vs V2` captures retain their original keys and grade separately.
+Earlier `V3 vs V2` and `V4 vs V3` captures retain their original keys and grade separately.
+ACCEPTED / BOARD_RANK splits publication ranks into 1-3, 4-7 and 8+.
 Each policy comparison and group keeps the first pregame book, price and line
 per event, player, market and side. Groups can overlap after refreshes; never
 add them together. A replay is conditional on the actual nominations, not

@@ -153,9 +153,13 @@ def assess(history, context, day, now, sport):
     return result
 
 
+def trade_held(workload):
+    return workload.get('TRADE_STATUS', 'NO_CHANGE') not in ('NO_CHANGE', 'CLEARED')
+
+
 def classify(row, workload):
     side = str(row.get('lean', '')).upper()
     blocked = side in {'UNDER', 'FADE'} and workload.get('WORKLOAD_STATUS') != 'STABLE'
     if side == 'OVER' and workload.get('OVER_RECOMMENDATION_STATUS') == 'RESEARCH_ONLY':
         blocked = True
-    return {**row, **workload, 'RECOMMENDATION_STATUS': 'RESEARCH_ONLY' if blocked else 'ELIGIBLE'}
+    return {**row, **workload, 'RECOMMENDATION_STATUS': 'RESEARCH_ONLY' if blocked or trade_held(workload) else 'ELIGIBLE'}

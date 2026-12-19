@@ -125,6 +125,19 @@ tr.win td{background:#0f2a1a}tr.loss td{background:#2a0f0f}
 .bet-prop{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
 .bet-right{text-align:right;min-width:70px}.bet-edge{font-size:20px;font-weight:800}.bet-edge.pos{color:#22c55e}
 .bet-sub{font-size:9px;color:#9ca3af;margin-top:1px}
+.engine-band{margin:18px 16px 24px;min-width:0}
+.engine-band h3{display:flex;align-items:center;gap:12px;margin:0 0 10px;font-size:13px;letter-spacing:.08em;text-transform:uppercase}
+.engine-band h3:after{content:"";height:1px;flex:1;background:currentColor;opacity:.25}
+.engine-band .bet-card{margin:0;min-width:0;border-color:#606571;gap:6px}
+.engine-band .bet-left{min-width:0;overflow-wrap:anywhere}
+.engine-band .bet-right{min-width:48px}
+.engine-board{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,316px),1fr));gap:10px}
+.engine-featured h3,.engine-featured .bet-edge{color:#eab308}
+.engine-featured .bet-card{border-color:#eab308;background:linear-gradient(105deg,#eab30812,transparent 65%),#1a1a1a}
+.engine-featured .bet-edge{font-size:28px;line-height:1.15}
+body.light-theme .engine-featured h3,body.light-theme .engine-featured .bet-edge{color:#885500}
+body.light-theme .engine-band .bet-meta,body.light-theme .engine-band .bet-sub{color:#4b5563}
+@media(min-width:1040px){.engine-board{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .bet-bar{height:4px;border-radius:2px;margin-top:6px;background:#2a2a2a;overflow:hidden}.bet-bar-fill{height:100%;border-radius:2px}
 .bet-summary{display:flex;gap:8px;padding:0 16px 8px}
 .bs-card{flex:1;background:#1a1a1a;border-radius:8px;padding:10px;text-align:center}
@@ -765,9 +778,11 @@ function workloadLogs(name,logs,isG=false){
     ?logs.filter(g=>String(g.GAME_DATE||g.game_date||'').slice(0,10)>=since):logs;
 }
 function workloadAllowsSide(name,side,isG=false){
-  if(String(side).toUpperCase()==='OVER')return workloadRow(name,isG).OVER_RECOMMENDATION_STATUS!=='RESEARCH_ONLY';
-  if(!['UNDER','FADE'].includes(String(side).toUpperCase()))return true;
   const row=workloadRow(name,isG),stamp=Date.parse(row.WORKLOAD_CHECKED_AT),age=Date.now()-stamp;
+  const moved=row.TRADE_STATUS&&row.TRADE_STATUS!=='NO_CHANGE';
+  if(moved&&(row.TRADE_STATUS!=='CLEARED'||!(Number(row.NEW_TEAM_GAMES)>=8)))return false;
+  if(String(side).toUpperCase()==='OVER'&&row.OVER_RECOMMENDATION_STATUS==='RESEARCH_ONLY')return false;
+  if(!moved&&!['UNDER','FADE'].includes(String(side).toUpperCase()))return true;
   const day=typeof activeSlateDate==='function'?activeSlateDate():easternTodayISO();
   const verified=row.WORKLOAD_POLICY==='workload-stability-v2'||(['nba-rotation-v3','nba-rotation-v4'].includes(row.WORKLOAD_POLICY)&&
     Number(row.WORKLOAD_HISTORY_N)>=8&&/^\d{4}-\d{2}-\d{2}$/.test(row.WORKLOAD_BASELINE_SINCE)&&row.WORKLOAD_BASELINE_SINCE<day);
@@ -991,7 +1006,7 @@ function getStatParlayBoard(stat){
     const score=hitRate*40+Math.max(edge,0)*30+matchupScore*3+(l5Avg>seasAvg?5:0);
     rows.push({name,quote:p.QUOTE_TIME,team:pT.TEAM_ABBREVIATION||"",opp:pT.TONIGHT_OPP||"",stat,dkLine,overOdds,underOdds,hitRate,hitsOver,total:logs.length,edge,seasAvg,l5Avg,matchupScore,score});
   }
-  rows.sort((a,b)=>b.score-a.score);return rows;}).filter(row=>actionableMarket(row.name,row.quote));
+  rows.sort((a,b)=>b.score-a.score);return rows;}).filter(row=>actionableMarket(row.name,row.quote)&&workloadAllowsSide(row.name,'OVER'));
 }
 function getStatParlayCombos(board,legs){
   if(board.length<legs)return[];const combos=[];const pool=board.slice(0,legs<=2?12:15);
@@ -1513,6 +1528,13 @@ function render(){
   // Pick banner for dash
   const dashPick=aiPicks.find(pk=>normalizePlayerName(pk.player||pk.PLAYER||pk.Player||pk.PLAYER_NAME)===playerKey);
   let pickBanner="";
+  if(pT.TRADE_STATUS&&pT.TRADE_STATUS!=='NO_CHANGE'&&!workloadAllowsSide(player,'OVER')){
+    const count=Number(pT.NEW_TEAM_GAMES)||0;
+    const minutes=count&&Number.isFinite(Number(pT.NEW_TEAM_MIN))?' · '+Number(pT.NEW_TEAM_MIN).toFixed(1)+' MIN per game':'';
+    pickBanner=`<div class="card" style="border-left:3px solid #eab308"><div class="card-title">Team change · Research only</div>
+      ${esc(pT.PREVIOUS_TEAM||'Previous team')} to ${esc(pT.CURRENT_TEAM)} · ${count} new-team games${minutes}
+      <div class="risk-subnote">Both sides held until eight appearances and a verified stable role. Season stats can include the previous team.</div></div>`;
+  }
   if(dashPick){const c=normalizeConfidence(dashPick.confidence),cls=getAIConfClass(c),accent=cls==="smash"?"#22c55e":cls==="strong"?"#eab308":"#ef4444";pickBanner=`<div class="section"><div class="card" style="border-left:3px solid ${accent}"><div class="card-title">🤖 AI Pick</div><div style="display:flex;align-items:center;gap:8px;margin-top:4px"><span class="prop-metric-tag">${dashPick.prop_type||""}</span><span style="font-weight:700;font-size:14px;color:${accent}">${dashPick.lean||""} ${dashPick.line||""}</span><span class="conf-tag conf-tag-${cls}">${c}</span></div><div style="font-size:11px;color:#d1d5db;font-style:italic;margin-top:4px">${esc(dashPick.rationale||"")}</div></div></div>`}
   // Dash props
   const dashProps=props.filter(p=>normalizePlayerName(p.PLAYER_NAME)===playerKey);
@@ -1553,7 +1575,8 @@ function render(){
       const bets=getBestBets();
       picksHTML=picksIntro;
       if(!bets.length)picksHTML+='<div class="no-data">No open engine picks. Only eligible pregame selections with fresh captured prices appear here.</div>';
-      else picksHTML+='<div class="cards-grid">'+bets.map(b=>{
+      else {
+        const renderBet=b=>{
         const ev=Number(b.modelEV);
         const estimate=String(b.modelEV??'').trim()&&Number.isFinite(ev)?' · Model EV '+(ev>=0?'+':'')+ev.toFixed(1)+'%':'';
         return `<div class="bet-card"><div class="bet-left">
@@ -1564,7 +1587,12 @@ function render(){
             <span>${esc(formatBookName(b.book))} ${fmtOdds(b.odds)}</span></div>
           <div class="bet-meta">Captured price${estimate}</div></div>
           <div class="bet-right"><div class="bet-edge">#${b.rank}</div><div class="bet-sub">Engine rank</div></div></div>`;
-      }).join("")+"</div>";
+        };
+        const band=(rows,title,featured)=>rows.length?`<section class="engine-band${featured?' engine-featured':''}">
+          <h3>${title}</h3><div class="engine-board">${rows.map(renderBet).join('')}</div></section>`:'';
+        picksHTML+=band(bets.filter(b=>b.rank<=3),'Featured · Top 3',true)
+          +band(bets.filter(b=>b.rank>3),'More engine picks',false);
+      }
     }else if(picksView==="slips"){
       const board=getSmartSlips(),slips=board["slips"+st.slipLegs];
       picksHTML=picksIntro+`<div class="slip-controls"><span>${board.legs.length} eligible legs</span>

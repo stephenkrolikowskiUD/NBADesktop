@@ -7,9 +7,72 @@ from role_history import instant, names, norm
 from workload_policy import flag, number
 
 PRIOR_POLICY = 'nba-rotation-v3'
-PRIOR_SELECTION_POLICY = 'qualified-ev-workload-gated-v3'
+PRIOR_SELECTION_POLICY = 'qualified-ev-workload-gated-v4'
 POLICY = 'nba-rotation-v4'
-SELECTION_POLICY = 'qualified-ev-workload-gated-v4'
+SELECTION_POLICY = 'qualified-ev-workload-gated-v5'
+TRADE_FIELDS = ['TRADE_STATUS', 'PREVIOUS_TEAM', 'NEW_TEAM_GAMES', 'NEW_TEAM_MIN', 'NEW_TEAM_SINCE']
+
+
+def trade_protection(workload, games, team, day, season, now):
+    """Compare the roster to played teams before any prior-season sample substitution."""
+    this_season = {}
+    previous, identities = [], set()
+    ambiguous = False
+    for game in games:
+        d = str(game.get('GAME_DATE', ''))[:10]
+        club = str(game.get('TEAM_ABBREVIATION') or '').strip().upper()
+        minutes = number(game.get('MIN'))
+        if not d or d >= day or not minutes or minutes <= 0 or club in ('', 'NAN', 'NONE'):
+            continue
+        player_id = number(game.get('PLAYER_ID'))
+        if player_id:
+            identities.add(player_id)
+        if game.get('SEASON') != season:
+            previous.append((d, club))
+            continue
+        if d in this_season and this_season[d] != (club, minutes):
+            ambiguous = True
+        this_season[d] = (club, minutes)
+
+    # A return to a former team starts a new stint. Do not count the first stint.
+    stint, old_team = [], ''
+    for d in sorted(this_season, reverse=True):
+        club, minutes = this_season[d]
+        if club != team:
+            old_team = club
+            break
+        stint.append((d, minutes))
+    # Protect early-season acquisitions even when the analysis sample is last season.
+    if not old_team and previous:
+        last_team = max(previous)[1]
+        if last_team != team:
+            old_team = last_team
+    ambiguous = ambiguous or len(identities) > 1
+    if not old_team and not ambiguous:
+        return dict(workload, TRADE_STATUS='NO_CHANGE')
+
+    n = len(stint)
+    if ambiguous:
+        stage = 'CONFLICTING_HISTORY'
+    elif n < 3:
+        stage = 'RESEARCH_ONLY'
+    elif n < 8:
+        stage = 'OBSERVATION_ONLY'
+    elif (lower_open(workload, now, day)
+          and str(workload['WORKLOAD_BASELINE_SINCE']) >= stint[-1][0]):
+        stage = 'CLEARED'
+    else:
+        stage = 'AWAITING_STABILITY'
+    note = ('Conflicting player or game history' if ambiguous else
+            f'Team change {old_team} to {team}: {n} games, {stage}')
+    result = dict(workload, TRADE_STATUS=stage, PREVIOUS_TEAM=old_team,
+                  NEW_TEAM_GAMES=n, NEW_TEAM_SINCE=stint[-1][0] if stint else '',
+                  NEW_TEAM_MIN=mean(m for _, m in stint) if stint else '',
+                  WORKLOAD_CONTEXT=note + '; ' + workload.get('WORKLOAD_CONTEXT', ''))
+    if stage != 'CLEARED':
+        result.update(OVER_RECOMMENDATION_STATUS='RESEARCH_ONLY',
+                      WORKLOAD_REASON=note + '; ' + workload.get('WORKLOAD_REASON', ''))
+    return result
 
 
 def team_profiles(logs, roster, day, season, roles=(), *, prior=False):

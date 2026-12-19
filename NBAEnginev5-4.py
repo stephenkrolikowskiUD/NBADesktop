@@ -26,8 +26,8 @@ import nba_sources
 import nba_injuries
 from nba_readiness import side_estimates, qualify_model_picks, cap_qualified_picks, performance_eligibility
 from nba_role_audit import ROLE_FIELDS, role_context, write_snapshot, workload_context
-from workload_policy import FIELDS as WORKLOAD_FIELDS
-from nba_rotation import team_profiles, lower_open, SELECTION_POLICY
+from workload_policy import FIELDS as WORKLOAD_FIELDS, trade_held
+from nba_rotation import team_profiles, lower_open, SELECTION_POLICY, TRADE_FIELDS, trade_protection
 from nba_readiness import season_for_date, event_is_on_date, validate_market_picks, replace_sheet_values, select_analysis_history, finite_odds_probability, non_push_rate, selection_key, is_actionable_player, dashboard_stats, PERFORMANCE_POLICY, resolve_slate, slate_market_events, gemini_billing_exhausted
 
 # --- 1. AUTHENTICATION & SETUP ---
@@ -1168,7 +1168,6 @@ for error in role_errors:
     print('Role feed warning: ' + error)
 
 workload_logs = {name: group.to_dict('records') for name, group in df_logs.groupby('PLAYER_NAME')}
-prior_profiles = team_profiles(role_logs, role_roster, today_str, NBA_SEASON, prior=True)
 # The analysis sample can substitute last season for players with <5 games.
 # Rotation evidence needs ALL current games, attributed to the team at the time.
 rotation_logs = df_player_upload.loc[df_player_upload['SEASON'] == NBA_SEASON,
@@ -1177,18 +1176,20 @@ _, rotation_logs = attach([], rotation_logs.to_dict('records'), retained_roles, 
 profiles = team_profiles(rotation_logs, role_roster, today_str, NBA_SEASON, retained_roles)
 workload_evidence, previous_workloads = {}, {}
 workload_now = datetime.now(pytz.UTC)
-direct_roster = role_roster
-role_roster, role_coverage = project_bench(direct_roster, fetched_roles, retained_roles, rotation_logs,
+role_roster, role_coverage = project_bench(role_roster, fetched_roles, retained_roles, rotation_logs,
                                          injury_report, today_str, workload_now, NBA_SEASON)
 df_tonight_sheet = pd.DataFrame(role_roster)
-for direct, row in zip(direct_roster, role_roster):
+trade_logs = {}
+for game in df_player_upload[['PLAYER_ID','PLAYER_NAME','GAME_DATE','TEAM_ABBREVIATION','MIN','SEASON']].to_dict('records'):
+    trade_logs.setdefault(normalizePlayerName(game['PLAYER_NAME']), []).append(game)
+for row in role_roster:
     key = normalizePlayerName(row['PLAYER_NAME'])
     history = workload_logs.get(row['PLAYER_NAME'], [])
     args = (injury_report, today_str, workload_now, NBA_SEASON)
-    previous_workloads[key] = workload_context(history, direct, *args,
-        rotation=prior_profiles.get(row['CURRENT_TEAM'], {}), prior=True)
-    workload_evidence[key] = workload_context(history, row, *args, rotation=profiles.get(row['CURRENT_TEAM'], {}))
-for field in WORKLOAD_FIELDS + ['OVER_RECOMMENDATION_STATUS']:
+    previous_workloads[key] = workload_context(history, row, *args, rotation=profiles.get(row['CURRENT_TEAM'], {}))
+    workload_evidence[key] = trade_protection(previous_workloads[key], trade_logs.get(key, []),
+                                             row['CURRENT_TEAM'], today_str, NBA_SEASON, workload_now)
+for field in WORKLOAD_FIELDS + TRADE_FIELDS + ['OVER_RECOMMENDATION_STATUS']:
     df_tonight_sheet[field] = df_tonight_sheet['PLAYER_NAME'].map(
         lambda n: workload_evidence[normalizePlayerName(n)].get(field))
 
@@ -1638,7 +1639,6 @@ model_evidence = {}
 role_evidence = {}
 audit_candidates = []
 under_research = []
-previous_models = {}
 
 if not df_props.empty and len(df_logs) > 0:
     logs_by_player = {name: group.sort_values('GAME_DATE', ascending=False) for name, group in df_logs.groupby('PLAYER_NAME')}
@@ -1696,18 +1696,14 @@ if not df_props.empty and len(df_logs) > 0:
         is_prior_baseline = not baseline_info.empty and baseline_info.iloc[0]['BASELINE_TYPE'] == 'PRIOR_SEASON'
         edge_multiplier = 0.35 if is_prior_baseline else (0.5 if returning else 1.0)
         estimates = side_estimates(model_logs[metric], dk_line, over_odds, under_odds, edge_multiplier)
-        previous = previous_workloads.get(normalizePlayerName(player), {})
-        prior_logs = p_logs
-        if previous.get('WORKLOAD_STATUS') == 'STABLE' and previous.get('WORKLOAD_BASELINE_SINCE'):
-            prior_logs = p_logs[p_logs['GAME_DATE'].astype(str).str[:10] >= previous['WORKLOAD_BASELINE_SINCE']]
-        previous_models[(normalizePlayerName(player), metric.upper(), dk_line)] = side_estimates(
-            prior_logs[metric], dk_line, over_odds, under_odds, edge_multiplier)
         if not estimates:
             continue
         role = role_context(p_logs.to_dict('records'), today_str)
+        if workload.get('PREVIOUS_TEAM'):
+            role['ROLE_TEAM_CHANGED'] = True
         role_evidence[normalizePlayerName(player)] = role
-        workload = workload_evidence.get(normalizePlayerName(player), {})
-        if workload.get('WORKLOAD_STATUS') != 'STABLE':
+        under_allowed = workload.get('WORKLOAD_STATUS') == 'STABLE' and not trade_held(workload)
+        if not under_allowed:
             under_research.append({'PLAYER_NAME': player, 'METRIC': metric, 'LINE': dk_line,
                                    'SIDE': 'UNDER', 'RECOMMENDATION_STATUS': 'RESEARCH_ONLY',
                                    'MODEL_EV_PCT': estimates['UNDER']['ev'], **workload})
@@ -1727,7 +1723,7 @@ if not df_props.empty and len(df_logs) > 0:
 
         best_side = max(estimates, key=lambda side: estimates[side]['ev'])
         best_bet = best_side if estimates[best_side]['ev'] >= 5 else ''
-        if best_bet == 'UNDER' and workload.get('WORKLOAD_STATUS') != 'STABLE':
+        if best_bet == 'UNDER' and not under_allowed:
             best_bet = ''
         if best_bet == 'OVER' and workload.get('OVER_RECOMMENDATION_STATUS') == 'RESEARCH_ONLY':
             best_bet = ''
@@ -1751,7 +1747,7 @@ if not df_props.empty and len(df_logs) > 0:
             'EV_OVER_$100': round(estimates['OVER']['ev'], 2),
             'EV_UNDER_$100': round(estimates['UNDER']['ev'], 2),
             'BEST_BET': best_bet,
-            'UNDER_RECOMMENDATION_STATUS': 'ELIGIBLE' if workload.get('WORKLOAD_STATUS') == 'STABLE' else 'RESEARCH_ONLY',
+            'UNDER_RECOMMENDATION_STATUS': 'ELIGIBLE' if under_allowed else 'RESEARCH_ONLY',
             'MODEL_SAMPLE_SCOPE': 'COMPARABLE_ROLE' if baseline_since and workload.get('WORKLOAD_STATUS') == 'STABLE' else 'ANALYSIS_SEASON',
             **workload,
             'LAST_UPDATED': timestamp_pst
@@ -2560,15 +2556,19 @@ safe_upload('DK_Player_Props', df_props)
 safe_upload('All_Books_Props', df_all_books)
 safe_upload('Prop_EV', df_ev)
 safe_upload('Under_Research', pd.DataFrame(under_research, columns=[
-    'PLAYER_NAME', 'METRIC', 'LINE', 'SIDE', 'RECOMMENDATION_STATUS', 'MODEL_EV_PCT'] + WORKLOAD_FIELDS))
+    'PLAYER_NAME', 'METRIC', 'LINE', 'SIDE', 'RECOMMENDATION_STATUS', 'MODEL_EV_PCT'] + WORKLOAD_FIELDS + TRADE_FIELDS))
 safe_upload('Line_Movers', df_movers)
 
 release_time = datetime.now(pytz.UTC)
 if not df_picks.empty:
     # Uploading the other tabs can cross a tipoff or a quote expiry.
     df_picks['PUBLISHED_AT_UTC'] = release_time.isoformat()
-    df_picks = df_picks[df_picks.apply(lambda r: performance_eligibility(r, NBA_SEASON)[0]
-        and (r['lean'] != 'UNDER' or lower_open(r, release_time, today_str)), axis=1)].copy()
+    def release_ready(pick):
+        evidence = workload_evidence[normalizePlayerName(pick['player'])]
+        needs_stability = pick['lean'] == 'UNDER' or evidence['TRADE_STATUS'] == 'CLEARED'
+        return (performance_eligibility(pick, NBA_SEASON)[0] and not trade_held(evidence)
+                and (not needs_stability or lower_open(evidence, release_time, today_str)))
+    df_picks = df_picks[df_picks.apply(release_ready, axis=1)].copy()
     df_picks['rank'] = range(1, len(df_picks) + 1)
 
 if not df_picks.empty:
@@ -2606,9 +2606,9 @@ if quality_pool is not None:
     try:
         import nba_quality_study as quality
         nominations, qualified, selected = quality_pool
-        prior = cap_qualified_picks(qualify_model_picks(nominations, previous_models, normalizePlayerName,
+        prior = cap_qualified_picks(qualify_model_picks(nominations, model_evidence, normalizePlayerName,
                                                       previous_workloads), normalizePlayerName)
-        prior = [p for p in prior if p['lean'] != 'UNDER' or lower_open(p, release_time, today_str, prior=True)]
+        prior = [p for p in prior if p['lean'] != 'UNDER' or lower_open(p, release_time, today_str)]
         decisions = quality.snapshots(qualified, selected, df_picks.to_dict('records'), prior,
                                       previous_workloads, role_roster, today_str, RUN_ID,
                                       datetime.now(pytz.UTC), normalizePlayerName)

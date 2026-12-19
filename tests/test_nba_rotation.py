@@ -2,7 +2,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from nba_role_audit import workload_context
-from nba_rotation import lower_open, team_profiles
+from nba_rotation import lower_open, team_profiles, trade_protection
+from nba_readiness import cap_qualified_picks
 from workload_policy import classify
 
 
@@ -170,3 +171,41 @@ class RotationTests(unittest.TestCase):
         for row in self.logs[-3:]:
             row['FGA'] = 24
         self.assertEqual(self.evaluate()['WORKLOAD_STATUS'], 'CHANGING')
+
+    def test_trade_hold_both_sides_only_latest_stint_and_no_future_games(self):
+        evidence = self.evaluate()
+        prior = dict(self.logs[0], TEAM_ABBREVIATION='NYK', GAME_DATE='2026-11-29', MIN=41)
+        ignored = [dict(self.logs[0], GAME_DATE=self.day),
+                   dict(self.logs[0], GAME_DATE='2026-12-11', MIN=0),
+                   dict(self.logs[0], GAME_DATE='2026-11-28')]
+        for n,expected in [(0,'RESEARCH_ONLY'),(2,'RESEARCH_ONLY'),(3,'OBSERVATION_ONLY'),
+                           (7,'OBSERVATION_ONLY'),(8,'CLEARED')]:
+            games = self.logs[:n] + [prior] + ignored + self.logs[:n]
+            role = trade_protection(evidence,games,'BOS',self.day,self.season,self.now)
+            self.assertEqual(role['NEW_TEAM_GAMES'],n)
+            self.assertEqual(role['NEW_TEAM_MIN'],31 if n else '')
+            self.assertEqual(role['TRADE_STATUS'],expected)
+            for side in ['OVER','UNDER']:
+                status = classify(dict(lean=side),role)['RECOMMENDATION_STATUS']
+                self.assertEqual(status,'ELIGIBLE' if n==8 else 'RESEARCH_ONLY')
+        for status in ['UNKNOWN','CHANGING']:
+            role = trade_protection(dict(evidence,WORKLOAD_STATUS=status),games,'BOS',self.day,self.season,self.now)
+            self.assertEqual(role['TRADE_STATUS'],'AWAITING_STABILITY')
+        stale = trade_protection(evidence,games,'BOS',self.day,self.season,self.now+timedelta(hours=5))
+        self.assertEqual(stale['TRADE_STATUS'],'AWAITING_STABILITY')
+        conflict = trade_protection(evidence,games+[dict(self.logs[0],TEAM_ABBREVIATION='DAL')],
+                                    'BOS',self.day,self.season,self.now)
+        self.assertEqual(conflict['TRADE_STATUS'],'CONFLICTING_HISTORY')
+        namesake = dict(self.logs[0], PLAYER_ID=123, GAME_DATE='2026-11-01')
+        self.assertEqual(trade_protection(evidence, self.logs+[namesake], 'BOS', self.day, self.season,
+                                          self.now)['TRADE_STATUS'], 'CONFLICTING_HISTORY')
+
+    def test_trade_candidate_does_not_spend_diversity_slot(self):
+        previous = self.evaluate()
+        held = trade_protection(previous,self.logs,'NYK',self.day,self.season,self.now)
+        picks = [dict(player=str(i), prop_type='PTS', lean='OVER', MODEL_EV_PCT=30-i)
+                 for i in range(4)]
+        before = [classify(p,previous) for p in picks]
+        after = [classify(p,held if i==0 else previous) for i,p in enumerate(picks)]
+        self.assertEqual([p['player'] for p in cap_qualified_picks(before,str)],['0','1','2'])
+        self.assertEqual([p['player'] for p in cap_qualified_picks(after,str)],['1','2','3'])
