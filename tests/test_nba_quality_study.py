@@ -57,6 +57,12 @@ class QualityTests(unittest.TestCase):
         self.assertTrue(all(r['HIT']=='PENDING' for r in quality.report(
             changed, [], [], self.tomorrow, previous=results)[0]))
 
+    def test_derived_bench_confidence_does_not_leak_into_v3(self):
+        self.roster[0]['LINEUP_CONFIDENCE'] = 'PROJECTED_BENCH'
+        rows = self.captures()
+        self.assertEqual(rows[0]['LINEUP_CONFIDENCE'], 'PROJECTED_BENCH')
+        self.assertEqual(rows[-1]['LINEUP_CONFIDENCE'], '')
+
     def test_mixed_versions_same_slate_keep_separate_keys_and_side_reports(self):
         rows = self.captures()
         old = [dict(row, SELECTION_POLICY=quality.PRIOR_SELECTION_POLICY,

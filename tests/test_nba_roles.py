@@ -48,6 +48,17 @@ class NBALineupsTests(unittest.TestCase):
         rows = parse_lineups(self.payload, '2026-11-29', self.now, {}, True)
         self.assertEqual(rows[0]['EVIDENCE_KIND'], 'FINAL_LINEUP')
 
+    def test_current_rejections_are_visible_per_team(self):
+        warnings = []
+        self.starts['NYK'] = self.starts['BOS']
+        self.team['players'][0]['position'] = ''
+        rows = parse_lineups(self.payload, '2026-11-30', self.now, self.starts, warnings=warnings)
+        self.assertEqual(rows, [])
+        self.assertIn('BOS: 4 active starters', warnings)
+        self.assertIn('NYK: team missing from feed', warnings)
+        self.team['players'][0]['personId'] = self.team['players'][1]['personId']
+        self.assertEqual(self.parse(), [])
+
     def test_network_failure_schema_and_request_limit(self):
         calls = []
         def get(url, **kwargs):

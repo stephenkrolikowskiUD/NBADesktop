@@ -12,20 +12,26 @@ from pathlib import Path
 from workload_policy import assess, flag
 
 
+def injury_expiry(report, team, day, now):
+    try:
+        stamp = datetime.fromisoformat(str(report.get('reported_at', '')).replace('Z', '+00:00'))
+        fresh = stamp.tzinfo is not None and 0 <= (now-stamp).total_seconds() <= 6*3600
+    except (TypeError, ValueError):
+        fresh = False
+    if (fresh and report.get('official') and report.get('source')
+            and report.get('slate_date') == day and team in report.get('submitted_teams', [])
+            and team not in report.get('unsubmitted_teams', [])):
+        return stamp + timedelta(hours=6)
+    return None
+
+
 def workload_context(logs, player, report, day, now, season, *, rotation=None, prior=False):
     """Do not infer starting assignments or injury causality from box scores."""
     team = player.get('CURRENT_TEAM') or player.get('TEAM_ABBREVIATION')
     absent = [p.get('player', 'Unknown teammate') for p in report.get('players', [])
               if p.get('team') == team and name(p.get('player')) != name(player.get('PLAYER_NAME'))
               and str(p.get('status', '')).upper() not in {'AVAILABLE'}]
-    try:
-        stamp = datetime.fromisoformat(str(report.get('reported_at', '')).replace('Z', '+00:00'))
-        fresh = stamp.tzinfo is not None and 0 <= (now-stamp).total_seconds() <= 6*3600
-    except (TypeError, ValueError):
-        fresh = False
-    injury_verified = (fresh and report.get('official') and report.get('source')
-                       and report.get('slate_date') == day and team in report.get('submitted_teams', [])
-                       and team not in report.get('unsubmitted_teams', []))
+    expiry_report = injury_expiry(report, team, day, now)
     history = []
     for row in logs:
         if row.get('SEASON') != season:
@@ -38,8 +44,8 @@ def workload_context(logs, player, report, day, now, season, *, rotation=None, p
     context = {'team': team, 'teammate_absences': absent, 'returning': player.get('RETURNING'),
                'restricted': player.get('MINUTES_RESTRICTED'), 'date': player.get('LINEUP_DATE'),
                'checked_at': player.get('LINEUP_CHECKED_AT'), 'source': player.get('LINEUP_SOURCE'),
-               'verified': bool(injury_verified) and str(player.get('LINEUP_VERIFIED')).upper() in {'TRUE', '1'},
-               'valid_until': (stamp+timedelta(hours=6)).isoformat() if fresh else '',
+               'verified': bool(expiry_report) and str(player.get('LINEUP_VERIFIED')).upper() in {'TRUE', '1'},
+               'valid_until': expiry_report.isoformat() if expiry_report else '',
                'role': player.get('STARTER_STATUS')}
     if rotation is not None:
         from nba_rotation import POLICY, PRIOR_POLICY, reconcile
@@ -47,8 +53,8 @@ def workload_context(logs, player, report, day, now, season, *, rotation=None, p
         context['rotation_v4'] = not prior
         note = reconcile(history, context, player, report, rotation, prior=prior)
         expiry = instant(player.get('LINEUP_VALID_UNTIL'))
-        if expiry and fresh:
-            context['valid_until'] = min(expiry, stamp+timedelta(hours=6)).isoformat()
+        if expiry and expiry_report:
+            context['valid_until'] = min(expiry, expiry_report).isoformat()
         evidence = assess(history, context, day, now, 'NBA')
         evidence['WORKLOAD_POLICY'] = PRIOR_POLICY if prior else POLICY
         evidence['WORKLOAD_CONTEXT'] = note
@@ -68,8 +74,8 @@ def workload_context(logs, player, report, day, now, season, *, rotation=None, p
         context['verified'] = context['verified'] and str(player.get('TEAMMATE_CONTEXT_VERIFIED')).upper() in {'TRUE', '1'}
         from role_history import instant
         expiry = instant(player.get('LINEUP_VALID_UNTIL'))
-        if expiry and fresh:
-            context['valid_until'] = min(expiry, stamp+timedelta(hours=6)).isoformat()
+        if expiry and expiry_report:
+            context['valid_until'] = min(expiry, expiry_report).isoformat()
     return assess(history, context, day, now, 'NBA')
 
 ROLE_FIELDS = ['ROLE_AUDIT_POLICY', 'ROLE_HISTORY_N', 'ROLE_RECENT_MIN',

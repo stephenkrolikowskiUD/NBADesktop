@@ -66,12 +66,15 @@ def snapshots(qualified, selected, published, prior, previous_workloads, roster,
         player = players[name][0]
         if not is_actionable_player(player, now):
             continue
+        confidence = player.get('LINEUP_CONFIDENCE', '')
+        if group == 'PRIOR_RULES' and confidence == 'PROJECTED_BENCH':
+            confidence = ''  # v3 never sees current-only inferred roles.
         row = {key: pick.get(key, '') for key in FIELDS}
         row.update(GROUP=group, REASON=reason, DATE=day, RUN_ID=run_id, CAPTURED_AT=now.isoformat(),
                    team=player['CURRENT_TEAM'], opponent=player['TONIGHT_OPP'], BOARD_RANK=rank,
                    PUBLICATION_ID=pick['PUBLICATION_ID'] if group == 'ACCEPTED' else '',
                    PRIOR_WORKLOAD=previous_workloads.get(name, {}).get('WORKLOAD_STATUS', 'UNKNOWN'),
-                   LINEUP_CONFIDENCE=player.get('LINEUP_CONFIDENCE', ''), SELECTION_POLICY=SELECTION_POLICY)
+                   LINEUP_CONFIDENCE=confidence, SELECTION_POLICY=SELECTION_POLICY)
         row['KEY'] = sample_key(row)
         if valid(row):
             rows.append(row)

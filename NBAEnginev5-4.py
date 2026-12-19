@@ -1150,6 +1150,7 @@ df_tonight_sheet['LAST_UPDATED'] = timestamp_pst
 df_tonight_sheet = df_tonight_sheet.drop_duplicates(subset=['PLAYER_NAME'])
 
 import nba_roles
+from nba_bench import project_bench
 from role_history import read_history, retain, attach
 role_now = datetime.now(pytz.UTC)
 saved_roles = read_history(sh)
@@ -1161,7 +1162,6 @@ fetched_roles, role_errors = nba_roles.fetch_roles(today_str, role_now, start_by
 retained_roles = retain(saved_roles or [], fetched_roles, role_now)
 role_roster, _ = attach(df_tonight_sheet.to_dict('records'), [], fetched_roles, today_str, 'NBA')
 _, role_logs = attach([], df_logs.to_dict('records'), retained_roles, today_str, 'NBA')
-df_tonight_sheet = pd.DataFrame(role_roster)
 df_logs = pd.DataFrame(role_logs)
 print(f"Role feed: {len([r for r in fetched_roles if r['ROLE_DATE'] == today_str])} current players; {len(retained_roles)} retained observations")
 for error in role_errors:
@@ -1177,12 +1177,17 @@ _, rotation_logs = attach([], rotation_logs.to_dict('records'), retained_roles, 
 profiles = team_profiles(rotation_logs, role_roster, today_str, NBA_SEASON, retained_roles)
 workload_evidence, previous_workloads = {}, {}
 workload_now = datetime.now(pytz.UTC)
-for row in role_roster:
+direct_roster = role_roster
+role_roster, role_coverage = project_bench(direct_roster, fetched_roles, retained_roles, rotation_logs,
+                                         injury_report, today_str, workload_now, NBA_SEASON)
+df_tonight_sheet = pd.DataFrame(role_roster)
+for direct, row in zip(direct_roster, role_roster):
     key = normalizePlayerName(row['PLAYER_NAME'])
-    args = (workload_logs.get(row['PLAYER_NAME'], []), row, injury_report,
-            today_str, workload_now, NBA_SEASON)
-    previous_workloads[key] = workload_context(*args, rotation=prior_profiles.get(row['CURRENT_TEAM'], {}), prior=True)
-    workload_evidence[key] = workload_context(*args, rotation=profiles.get(row['CURRENT_TEAM'], {}))
+    history = workload_logs.get(row['PLAYER_NAME'], [])
+    args = (injury_report, today_str, workload_now, NBA_SEASON)
+    previous_workloads[key] = workload_context(history, direct, *args,
+        rotation=prior_profiles.get(row['CURRENT_TEAM'], {}), prior=True)
+    workload_evidence[key] = workload_context(history, row, *args, rotation=profiles.get(row['CURRENT_TEAM'], {}))
 for field in WORKLOAD_FIELDS + ['OVER_RECOMMENDATION_STATUS']:
     df_tonight_sheet[field] = df_tonight_sheet['PLAYER_NAME'].map(
         lambda n: workload_evidence[normalizePlayerName(n)].get(field))
@@ -2538,10 +2543,16 @@ safe_upload('Team_Advanced', df_team_final)
 safe_upload('Tonights_Opponent', df_tonight_sheet)
 if saved_roles is not None and retained_roles:
     safe_upload('Role_History', pd.DataFrame(retained_roles))
+bench_fallbacks = [row for row in role_roster if row.get('LINEUP_CONFIDENCE') == 'PROJECTED_BENCH']
+bench_stable = sum(workload_evidence[normalizePlayerName(row['PLAYER_NAME'])]['WORKLOAD_STATUS'] == 'STABLE'
+                   for row in bench_fallbacks)
+print(f'Bench fallback: {len(bench_fallbacks)} projected; {bench_stable} stable. Coverage: {role_coverage}')
 safe_upload('Role_Feed_Status', pd.DataFrame([{
     'DATE': today_str, 'SOURCE': 'NBA daily lineups', 'CHECKED_AT': role_now.isoformat(),
     'CURRENT_PLAYERS': len([r for r in fetched_roles if r['ROLE_DATE'] == today_str]),
-    'WARNINGS': '; '.join(role_errors), 'HISTORY_READ_OK': saved_roles is not None}]))
+    'WARNINGS': '; '.join(role_errors), 'HISTORY_READ_OK': saved_roles is not None,
+    'PROJECTED_BENCH': len(bench_fallbacks), 'STABLE_PROJECTED_BENCH': bench_stable,
+    'TEAM_COVERAGE': json.dumps(role_coverage, sort_keys=True)}]))
 safe_upload('Teammate_Correlations', df_correlation)
 safe_upload('Home_Away_Splits', ha_pivot)
 

@@ -142,7 +142,8 @@ def reconcile(history, context, player, report, profile, *, prior=False):
                 and flag(player.get('TEAMMATE_CONTEXT_VERIFIED')) and absent is not None
                 and player.get('STATUS') == 'AVAILABLE'
                 and context['role'] in ('STARTER', 'BENCH')
-                and confidence in ('CONFIRMED', 'PROJECTED')
+                and (confidence in ('CONFIRMED', 'PROJECTED') or
+                     (not prior and confidence == 'PROJECTED_BENCH' and context['role'] == 'BENCH'))
                 and instant(player.get('LINEUP_VALID_UNTIL')) is not None)
     outs = set(absent or [])
     uncertain = set()

@@ -419,8 +419,25 @@ lineups are labeled CONFIRMED. Sourced context does not mean a projection
 is confirmed. In-progress games, partial starting fives, conflicting identities,
 and unrecognized response shapes do not establish current roles.
 
+When only five projected starters are listed, v4 can label a reserve
+`PROJECTED_BENCH`. All five must resolve to available, unrestricted current
+roster members, with one game, a fresh observation and a submitted, fresh
+official injury report. The candidate must be available, not returning or
+restricted, and have the same positive NBA ID in played logs and confirmed
+final bench listings for the last eight consecutive team games. A missing
+team, partial five, missed game, prior start, ambiguous ID, or conflicting
+tipoff prevents projection. An explicit bench or inactive list is not
+supplemented. These roles expire at the earliest lineup/report expiry or
+tipoff and never enter Role_History or the v3 replay. Normal workload,
+teammate, trade, price and publication checks still apply.
+
 Each run retains role observations in `Role_History` for 90 days and publishes
-`Role_Feed_Status` (coverage and errors). No new key is needed. Historical
+`Role_Feed_Status` (coverage and errors). CURRENT_PLAYERS counts only raw
+accepted source rows; PROJECTED_BENCH and STABLE_PROJECTED_BENCH separately
+count derived roles and those passing workload checks at assessment time,
+not published picks. TEAM_COVERAGE breaks this out by team with skip reasons.
+WARNINGS includes scheduled pregame teams missing or rejected by the parser.
+No new key is needed. Historical
 confirmed final lineups are fetched for up to 30 missing dates per run and
 labeled FINAL_LINEUP: actual past role evidence, NOT pregame publication proof.
 Current records are timestamped observations, not inferred source update times.
