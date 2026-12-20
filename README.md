@@ -399,7 +399,7 @@ and its market rankings, current picks and entry builder enforce the same gate.
 An excluded lower is not automatically replaced with an over. Existing grades
 and historical ledger rows are unchanged.
 
-`nba-rotation-v4` compares the last three pregame, current-season games
+`nba-rotation-v6` compares the last three pregame, current-season games
 with five to ten earlier games. A minutes change of at least max(3 minutes, 15%),
 or an opportunity change of at least max(2, 25%), triggers review. Opportunity is
 FGA + 0.44 FTA + TOV, not official usage percentage. Team/starting-role changes,
@@ -494,14 +494,14 @@ scope. Missing history may still require a warm-up period.
 Context expires after six hours at most; the earlier injury/lineup expiry is
 exported as `WORKLOAD_VALID_UNTIL`. Browser checks fail closed for older feeds,
 wrong dates, absent policies and expired verification. Selection policy is
-`qualified-ev-workload-gated-v5`; the probability formula is unchanged,
+`qualified-ev-workload-gated-v6`; the probability formula is unchanged,
 but its sample is now the comparable-role stretch when available.
 Run `PYTHONDONTWRITEBYTECODE=1 NBA_BACKUP_DIR=/tmp/nba-workload-test-backups python3 -m unittest discover -s tests -p 'test_*.py'`
 and `node --test tests/*.cjs` for regression checks.
 
 ### Team changes and featured picks
 
-V5 adds a selection check, not a new ranking formula. Compare the current
+V6 changes eligibility, not the ranking formula. Compare the current
 roster team with pre-slate game teams before choosing the analysis season.
 Count distinct positive-minute dates in the latest current-season stint only.
 An earlier stint with the same team does not count. If no in-season move is
@@ -510,9 +510,26 @@ changes inferred from the logs, not confirmed transactions.
 
 - 0-2 appearances: both sides are research only.
 - 3-7: observation only. NEW_TEAM_MIN averages only minutes with the new team.
-- 8+: require a fresh STABLE baseline entirely in the new stint. Conflicting
+- 8+: normally require a fresh STABLE baseline entirely in the new stint. Conflicting
   identities or duplicate box scores remain on hold. Check expiry again when
   publishing, including overs.
+- ESTABLISHED: if the only change is from an earlier season, 20 distinct
+  positive-minute appearances this season with one team and a consistent
+  player ID retire the extra trade gate. An in-season move never graduates
+  this way. Keep the normal directional over holds. Lowers still require a
+  fresh STABLE role, including at publication; graduation cannot unlock one.
+
+V6 keeps the eight-game comparable stretch and the existing minutes and
+opportunity thresholds. Historical-only inactive churn can be reconciled
+for verified idle reserves without an earlier substantial role, or light
+reserves who played the last three team games, all appearances in the
+window verified off the bench and under 12 minutes. These light reserves
+use peak minutes against the shared 15-minute limit. This adjustment
+cannot ignore a new OUT, uncertainty, starter, arrival or injury update.
+Eight verified dressed-but-unused games with complete team boxes are not
+by themselves a rotation return. A newly projected starter or an official
+injury update still triggers review for a former rotation contributor.
+Missing game lines alone never establish nonparticipation.
 
 Tonights_Opponent and Prop_EV expose TRADE_STATUS, PREVIOUS_TEAM,
 NEW_TEAM_GAMES, NEW_TEAM_MIN and NEW_TEAM_SINCE. Historical EV on held
@@ -533,15 +550,16 @@ historical prices or decisions are invented. The grader refreshes
   for which the prior workload rule was not stable.
 - REJECTED: market- and model-qualified nominations held for TRADE_HOLD, WORKLOAD or
   DIVERSITY_CAP, not every unselected prop. A lower stays a lower.
-- PRIOR_RULES: replay of the previous workload gate, comparable sample,
-  EV floors and caps on the same nominations. It does not regenerate the AI
+- PRIOR_RULES: replay of v5 trade and workload gates (`nba-rotation-v4`),
+  its own comparable sample, EV floors, caps and release checks on the
+  same nominations and prices. It does not regenerate the AI
   nominations. This is a comparison, not a live board.
 
-In `Quality_Summary` filter COMPARISON to `V5 vs V4` and DIMENSION to
+In `Quality_Summary` filter COMPARISON to `V6 vs V5` and DIMENSION to
 `lean` for separate OVER and UNDER counts, hit rates and returns. For changes
-only, use DIMENSION = OVER or UNDER and SEGMENT = V5_ONLY or V4_ONLY.
+only, use DIMENSION = OVER or UNDER and SEGMENT = V6_ONLY or V5_ONLY.
 BOTH identifies the same selection and quote on both boards at capture.
-Earlier `V3 vs V2` and `V4 vs V3` captures retain their original keys and grade separately.
+Earlier `V3 vs V2`, `V4 vs V3` and `V5 vs V4` captures retain their original keys and grade separately.
 ACCEPTED / BOARD_RANK splits publication ranks into 1-3, 4-7 and 8+.
 Each policy comparison and group keeps the first pregame book, price and line
 per event, player, market and side. Groups can overlap after refreshes; never

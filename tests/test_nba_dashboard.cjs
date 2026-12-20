@@ -341,6 +341,18 @@ function seed(status='READY'){
   assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
   state.tonight[0].WORKLOAD_POLICY='nba-rotation-v4';
   assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
+  Object.assign(state.tonight[0],{TRADE_STATUS:'ESTABLISHED',NEW_TEAM_GAMES:20});
+  assert.equal(slips().slips3.length,0);
+  state.tonight[0].WORKLOAD_POLICY='nba-rotation-v6';
+  assert.equal(slips().slips3[0].legs[0].lean,'UNDER');
+  state.tonight[0].WORKLOAD_STATUS='UNKNOWN';
+  assert.equal(slips().slips3.length,0);
+  state.aiPicks[0]={...first,lean:'OVER'};
+  assert.equal(slips().slips3[0].legs[0].lean,'OVER');
+  state.tonight[0].NEW_TEAM_GAMES=19;
+  assert.equal(slips().slips3.length,0);
+  state.aiPicks[0]={...first,lean:'UNDER'};
+  state.tonight[0].WORKLOAD_STATUS='STABLE';
   state.tonight[0].TRADE_STATUS='RESEARCH_ONLY';
   assert.equal(slips().slips3.length,0);
   state.tonight[0].TRADE_STATUS='CLEARED';

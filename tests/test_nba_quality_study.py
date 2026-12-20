@@ -34,7 +34,7 @@ class QualityTests(unittest.TestCase):
     def test_correct_side_prices_push_and_arms(self):
         rows = self.captures()
         results, summary = quality.report(rows, [self.box], [self.published], self.tomorrow)
-        self.assertEqual([r['REASON'] for r in results], ['V5_ONLY','WORKLOAD','DIVERSITY_CAP','V4_ONLY'])
+        self.assertEqual([r['REASON'] for r in results], ['V6_ONLY','WORKLOAD','DIVERSITY_CAP','V5_ONLY'])
         self.assertEqual([r['NET_UNITS'] for r in results], [1.25,-1,0,0])
         self.assertEqual([r['ROI_PCT'] for r in summary if r['DIMENSION']=='ALL'], [125,-50,0])
         self.assertEqual(next(r['WINS'] for r in summary if r['SEGMENT']=='REOPENED'), 1)
@@ -57,7 +57,7 @@ class QualityTests(unittest.TestCase):
         self.assertTrue(all(r['HIT']=='PENDING' for r in quality.report(
             changed, [], [], self.tomorrow, previous=results)[0]))
 
-    def test_v4_replay_preserves_bench_projection(self):
+    def test_v5_replay_preserves_bench_projection(self):
         self.roster[0]['LINEUP_CONFIDENCE'] = 'PROJECTED_BENCH'
         rows = self.captures()
         self.assertEqual(rows[0]['LINEUP_CONFIDENCE'], 'PROJECTED_BENCH')
@@ -72,21 +72,27 @@ class QualityTests(unittest.TestCase):
         old[0]['REASON'] = 'PUBLISHED'
         old[-1]['REASON'] = 'V2_REPLAY'
         self.assertTrue(old[0]['KEY'].startswith('ACCEPTED|'))
-        v4 = [dict(row, SELECTION_POLICY=quality.PRIOR_SELECTION_POLICY) for row in rows]
+        v4 = [dict(row, SELECTION_POLICY='qualified-ev-workload-gated-v4') for row in rows]
         for row in v4:
             row['KEY'] = quality.sample_key(row)
         self.assertTrue(v4[0]['KEY'].startswith('V4|'))
-        results, summary = quality.report(old+v4+rows, [self.box], [self.published], self.tomorrow)
-        self.assertEqual(len({r['KEY'] for r in results}),12)
+        v5 = [dict(row, SELECTION_POLICY=quality.PRIOR_SELECTION_POLICY) for row in rows]
+        for row in v5:
+            row['KEY'] = quality.sample_key(row)
+        v5[0]['REASON'],v5[-1]['REASON'] = 'V5_ONLY','V4_ONLY'
+        self.assertTrue(v5[0]['KEY'].startswith('V5|'))
+        self.assertTrue(rows[0]['KEY'].startswith('V6|'))
+        results, summary = quality.report(old+v4+v5+rows, [self.box], [self.published], self.tomorrow)
+        self.assertEqual(len({r['KEY'] for r in results}),16)
         current = {(r['GROUP'], r['DIMENSION'], r['SEGMENT']): r for r in summary
-                   if r['COMPARISON'] == 'V5 vs V4'}
-        self.assertEqual(current['ACCEPTED','UNDER','V5_ONLY']['ROI_PCT'],125)
-        self.assertEqual(current['PRIOR_RULES','OVER','V4_ONLY']['PUSHES'],1)
+                   if r['COMPARISON'] == 'V6 vs V5'}
+        self.assertEqual(current['ACCEPTED','UNDER','V6_ONLY']['ROI_PCT'],125)
+        self.assertEqual(current['PRIOR_RULES','OVER','V5_ONLY']['PUSHES'],1)
         self.assertEqual(current['ACCEPTED','BOARD_RANK','1-3']['WINS'],1)
         self.assertEqual(current['REJECTED','UNDER','WORKLOAD']['LOSSES'],1)
         self.assertEqual(current['ACCEPTED','lean','OVER']['PICKS'],0)
         self.assertEqual(current['ACCEPTED','ALL','ALL']['PICKS'],1)
-        self.assertEqual({r['COMPARISON'] for r in summary}, {'V5 vs V4','V4 vs V3','V3 vs V2'})
+        self.assertEqual({r['COMPARISON'] for r in summary}, {'V6 vs V5','V5 vs V4','V4 vs V3','V3 vs V2'})
 
     def test_both_policies_same_quote_and_unpublished_not_a_rule_difference(self):
         def capture(published):
@@ -101,12 +107,12 @@ class QualityTests(unittest.TestCase):
         rows = quality.snapshots([held], [], [], [self.cap], {}, self.roster,
                                  self.day,'run',self.now,str.lower)
         self.assertEqual([(r['GROUP'],r['REASON']) for r in rows],
-                         [('REJECTED','WORKLOAD'),('PRIOR_RULES','V4_ONLY')])
+                         [('REJECTED','WORKLOAD'),('PRIOR_RULES','V5_ONLY')])
         results,summary = quality.report(rows,[dict(self.box,AST=5)],[],self.tomorrow)
         for row in results:
             self.assertAlmostEqual(row['NET_UNITS'],100/120)
         self.assertEqual(next(r['WINS'] for r in summary
-                              if r['DIMENSION']=='OVER' and r['SEGMENT']=='V4_ONLY'),1)
+                              if r['DIMENSION']=='OVER' and r['SEGMENT']=='V5_ONLY'),1)
 
     def test_refresh_does_not_overwrite_original_and_bad_evidence_rejected(self):
         rows = self.captures()

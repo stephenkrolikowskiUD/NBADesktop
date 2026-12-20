@@ -4,27 +4,37 @@ from datetime import date, timedelta
 from statistics import mean
 
 from role_history import instant, names, norm
-from workload_policy import flag, number
+from workload_policy import flag, number, trade_held
 
 PRIOR_POLICY = 'nba-rotation-v3'
-PRIOR_SELECTION_POLICY = 'qualified-ev-workload-gated-v4'
-POLICY = 'nba-rotation-v4'
-SELECTION_POLICY = 'qualified-ev-workload-gated-v5'
+PRIOR_SELECTION_POLICY = 'qualified-ev-workload-gated-v5'
+V5_POLICY = 'nba-rotation-v4'
+POLICY = 'nba-rotation-v6'
+SELECTION_POLICY = 'qualified-ev-workload-gated-v6'
 TRADE_FIELDS = ['TRADE_STATUS', 'PREVIOUS_TEAM', 'NEW_TEAM_GAMES', 'NEW_TEAM_MIN', 'NEW_TEAM_SINCE']
 
 
-def trade_protection(workload, games, team, day, season, now):
+def trade_protection(workload, games, team, day, season, now, *, replay_v5=False):
     """Compare the roster to played teams before any prior-season sample substitution."""
     this_season = {}
     previous, identities = [], set()
     ambiguous = False
+    complete = True
     for game in games:
         d = str(game.get('GAME_DATE', ''))[:10]
         club = str(game.get('TEAM_ABBREVIATION') or '').strip().upper()
         minutes = number(game.get('MIN'))
+        player_id = number(game.get('PLAYER_ID'))
+        if not replay_v5 and game.get('SEASON') == season and d < day and minutes != 0:
+            try:
+                date.fromisoformat(d)
+            except ValueError:
+                complete = False
+            if (not player_id or player_id <= 0 or not player_id.is_integer() or not minutes or minutes < 0
+                    or club in ('', 'NAN', 'NONE')):
+                complete = False
         if not d or d >= day or not minutes or minutes <= 0 or club in ('', 'NAN', 'NONE'):
             continue
-        player_id = number(game.get('PLAYER_ID'))
         if player_id:
             identities.add(player_id)
         if game.get('SEASON') != season:
@@ -43,6 +53,7 @@ def trade_protection(workload, games, team, day, season, now):
             break
         stint.append((d, minutes))
     # Protect early-season acquisitions even when the analysis sample is last season.
+    in_season_move = bool(old_team)
     if not old_team and previous:
         last_team = max(previous)[1]
         if last_team != team:
@@ -54,11 +65,13 @@ def trade_protection(workload, games, team, day, season, now):
     n = len(stint)
     if ambiguous:
         stage = 'CONFLICTING_HISTORY'
+    elif not replay_v5 and not in_season_move and complete and n >= 20:
+        stage = 'ESTABLISHED'
     elif n < 3:
         stage = 'RESEARCH_ONLY'
     elif n < 8:
         stage = 'OBSERVATION_ONLY'
-    elif (lower_open(workload, now, day)
+    elif (lower_open(workload, now, day, replay_v5=replay_v5)
           and str(workload['WORKLOAD_BASELINE_SINCE']) >= stint[-1][0]):
         stage = 'CLEARED'
     else:
@@ -69,7 +82,7 @@ def trade_protection(workload, games, team, day, season, now):
                   NEW_TEAM_GAMES=n, NEW_TEAM_SINCE=stint[-1][0] if stint else '',
                   NEW_TEAM_MIN=mean(m for _, m in stint) if stint else '',
                   WORKLOAD_CONTEXT=note + '; ' + workload.get('WORKLOAD_CONTEXT', ''))
-    if stage != 'CLEARED':
+    if stage not in ('CLEARED', 'ESTABLISHED'):
         result.update(OVER_RECOMMENDATION_STATUS='RESEARCH_ONLY',
                       WORKLOAD_REASON=note + '; ' + workload.get('WORKLOAD_REASON', ''))
     return result
@@ -151,6 +164,7 @@ def _rotation_evidence(profiles, dates, by_player, roster, roles):
         window = sorted(dates[team], reverse=True)[:8]
         departures, arrivals, off_rotation = set(), set(), set()
         profile.update(window=window, departures=departures, arrivals=arrivals, labels=labels,
+                       unused_bench=set(), light_bench={}, idle_reserves=set(), new_starters=set(),
                        off_rotation=off_rotation, incoming=set(), spot={}, returning=set())
         for key in members[team] | {k for d in window for k in totals[team, d]}:
             unique = len(ids[key]) == 1 and not ids[key].intersection({'', 'nan'}) and key not in invalid
@@ -170,6 +184,9 @@ def _rotation_evidence(profiles, dates, by_player, roster, roles):
                     arrivals.add(key)
             # A missing stat line alone is not evidence of a DNP. Require a
             # sourced inactive or a final bench listing and a complete team box.
+            if (len(window) == 8 and key in profile['starters'] and key in members[team]
+                    and not games and by_player.get((team, key))):
+                profile['new_starters'].add(key)
             if (len(window) != 8 or key in profile['starters'] or key not in members[team]
                     or key in invalid or len(ids[key]) > 1):
                 continue
@@ -180,18 +197,26 @@ def _rotation_evidence(profiles, dates, by_player, roster, roles):
                 continue
             if not games:
                 off_rotation.add(key)
+                if unique and all(key in dressed[team, d] for d in window):
+                    profile['unused_bench'].add(key)
                 if any(r.get('STARTER_STATUS') == 'STARTER' or (number(r.get('MIN')) or 0) >= 18
                        for r in by_player.get((team, key), [])):
                     profile['returning'].add(key)
+                elif unique and teams[key] == {team}:
+                    profile['idle_reserves'].add(key)
             elif (unique and len(games) < 5 and max(minutes) < 12
                   and not any(r.get('STARTER_STATUS') == 'STARTER' or (number(r.get('MIN')) or 0) >= 18
                               for r in by_player[team, key])
                   and all(r.get('STARTER_STATUS') == 'BENCH' and flag(r.get('ROLE_CONTEXT_VERIFIED'))
                           for r in games)):
                 profile['spot'][key] = max(minutes)
+            elif (unique and max(minutes) < 12 and appearances[team, key].issuperset(window[:3]) and all(
+                    r.get('STARTER_STATUS') == 'BENCH' and flag(r.get('ROLE_CONTEXT_VERIFIED'))
+                    for r in games)):
+                profile['light_bench'][key] = max(minutes)
 
 
-def reconcile(history, context, player, report, profile, *, prior=False):
+def reconcile(history, context, player, report, profile, *, prior=False, replay_v5=False):
     """Reconcile official outs with incomplete projected inactive lists.
 
     Apply the same reserve exclusions to today and every historical game.
@@ -246,6 +271,14 @@ def reconcile(history, context, player, report, profile, *, prior=False):
         departures = profile.get('departures', set())
         arrivals = profile.get('arrivals', set()) | (profile.get('incoming', set()) - outs - incoming)
         returns = profile.get('returning', set()) - outs - uncertain - {subject}
+        if not replay_v5:
+            # Eight complete boxes with the player dressed but unused are not a return.
+            # A new starter assignment, injury update or restriction still matters.
+            updates = {norm(r.get('player')) for r in report.get('players', [])
+                       if r.get('team') == team}
+            unused = profile.get('unused_bench', set()) - updates - starters
+            returns |= profile.get('new_starters', set()) - {subject}
+            returns -= unused
         changes = []
         for label, keys in [('Recent rotation departure', departures), ('New arrival', arrivals),
                             ('Unresolved trade', pending), ('Potential rotation return', returns)]:
@@ -254,8 +287,20 @@ def reconcile(history, context, player, report, profile, *, prior=False):
         if changes:
             context['rotation_change'] = '; '.join(changes)
         idle = (profile.get('off_rotation', set()) & outs) - uncertain - {subject}
+        established_outs = len(idle)
         spot = set(profile.get('spot', {})) - {subject}
         historical = {name for row in history for name in (names(row['absences']) or [])}
+        if not replay_v5:
+            # Reconcile historical-only noise, not new absences or unresolved players.
+            # Use peak minutes within the verified window and the shared reserve budget.
+            available = historical - outs - uncertain - starters - {subject} - arrivals - updates
+            idle |= available & profile.get('idle_reserves', set())
+            light = available.intersection(profile.get('light_bench', {})) - set(fringe)
+            fringe.update({key: profile['light_bench'][key] for key in light})
+            spot |= light
+            note = (f'; {len(unused & profile.get("returning", set()))} unused bench returns excluded'
+                    f'; {len(idle) - established_outs} inactive history flags'
+                    f'; {len(light)} low-minute history flags')
         if idle or spot.intersection(outs | uncertain | historical):
             window = set(profile['window'])
             for row in history:
@@ -265,7 +310,7 @@ def reconcile(history, context, player, report, profile, *, prior=False):
                 elif (old := names(row['absences'])) is not None:
                     row['absences'] = sorted(set(old) - idle)
             outs -= idle
-        note = (f'; {len(idle)} established outs; {len(incoming)} incoming trade outs excluded; '
+        note += (f'; {established_outs} established outs; {len(incoming)} incoming trade outs excluded; '
                 f'{len(departures)} recent departures; {len(arrivals)} arrivals; {len(pending)} unresolved trades')
     ignored = set(fringe) - starters - {subject}
     def material(missing):
@@ -290,15 +335,24 @@ def reconcile(history, context, player, report, profile, *, prior=False):
             f'{note}')
 
 
-def lower_open(row, now, day, *, prior=False):
+def lower_open(row, now, day, *, prior=False, replay_v5=False):
     """Recheck both evidence clocks after model generation and sheet uploads."""
     checked, until = instant(row.get('WORKLOAD_CHECKED_AT')), instant(row.get('WORKLOAD_VALID_UNTIL'))
     try:
         baseline = date.fromisoformat(str(row.get('WORKLOAD_BASELINE_SINCE')))
     except ValueError:
         return False
-    return bool(row.get('WORKLOAD_POLICY') == (PRIOR_POLICY if prior else POLICY)
+    policy = PRIOR_POLICY if prior else V5_POLICY if replay_v5 else POLICY
+    return bool(row.get('WORKLOAD_POLICY') == policy
                 and row.get('WORKLOAD_STATUS') == 'STABLE'
                 and row.get('WORKLOAD_DATE') == day and (number(row.get('WORKLOAD_HISTORY_N')) or 0) >= 8
                 and baseline.isoformat() < day
                 and checked and until and checked <= now < until and now-checked < timedelta(hours=6))
+
+
+def release_open(row, now, day, *, replay_v5=False):
+    if trade_held(row):
+        return False
+    if row['lean'] in ('UNDER', 'FADE') or row.get('TRADE_STATUS') == 'CLEARED':
+        return lower_open(row, now, day, replay_v5=replay_v5)
+    return True

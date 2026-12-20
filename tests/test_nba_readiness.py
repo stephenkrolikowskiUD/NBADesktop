@@ -187,7 +187,7 @@ class GraderTests(unittest.TestCase):
 
 
 class EngineTests(unittest.TestCase):
-    def run_engine(self, *, games=True, current_logs=True, logs_fail=False, ai=False, bad_line=False, slate_offset=0, public_source=False, prop_type="PTS", ai_error=None, thin_history=False, existing_book=None, props_failure=False, empty_props=False, lower=False, traded=False):
+    def run_engine(self, *, games=True, current_logs=True, logs_fail=False, ai=False, bad_line=False, slate_offset=0, public_source=False, prop_type="PTS", ai_error=None, thin_history=False, existing_book=None, props_failure=False, empty_props=False, lower=False, traded=False, established=False):
         today=datetime.now(ZoneInfo('America/New_York')).date().isoformat()
         target=(datetime.fromisoformat(today)+timedelta(days=slate_offset)).date().isoformat()
         season=season_for_date(today)
@@ -197,6 +197,9 @@ class EngineTests(unittest.TestCase):
             seed=pd.DataFrame([log_row((datetime.fromisoformat(prior)-timedelta(days=i)).date().isoformat(),
                                        team='BOS' if traded else 'LAL', points=25) for i in range(20)])
         fresh=pd.DataFrame([log_row(today, points=12)]) if current_logs else seed.iloc[:0].copy()
+        if established:
+            fresh=pd.DataFrame([log_row((datetime.fromisoformat(today)-timedelta(days=i)).date().isoformat(),
+                                        team='LAL', points=25) for i in range(1,21)])
         if lower:
             fresh=pd.DataFrame([log_row((datetime.fromisoformat(today)-timedelta(days=i)).date().isoformat(),
                                         team='LAL', points=6) for i in range(1,11)])
@@ -299,16 +302,17 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(picks[0]['opponent'],'NYK')
         self.assertEqual(picks[0]['game'],'NYK @ LAL')
         self.assertEqual(picks[0]['matchup'],'NYK @ LAL')
-        self.assertEqual(picks[0]['SELECTION_POLICY'], 'qualified-ev-workload-gated-v5')
+        self.assertEqual(picks[0]['SELECTION_POLICY'], 'qualified-ev-workload-gated-v6')
         captures = book.tabs['Quality_Captures'].get_all_records()
         self.assertEqual([row['GROUP'] for row in captures], ['ACCEPTED', 'PRIOR_RULES'])
+        self.assertEqual([row['WORKLOAD_POLICY'] for row in captures], ['nba-rotation-v6', 'nba-rotation-v4'])
         self.assertEqual(captures[0]['PUBLICATION_ID'], picks[0]['PUBLICATION_ID'])
         self.assertEqual(picks[0]['BOOK'],'draftkings')
         self.assertEqual(picks[0]['MODEL_POLICY'],'nba-symmetric-market-prior-v1')
         self.assertGreaterEqual(picks[0]['MODEL_EV_PCT'],5)
         self.assertEqual(picks[0]['confidence'],'LEAN')
 
-    def test_new_team_debut_holds_over_and_preserves_v4_replay(self):
+    def test_new_team_debut_held_under_both_rules(self):
         book,_ = self.run_engine(ai=True, traded=True)
         self.assertNotIn('Daily_Picks',book.tabs)
         market = book.tabs['Prop_EV'].get_all_records()[0]
@@ -317,7 +321,31 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(market['NEW_TEAM_GAMES'],0)
         rows = book.tabs['Quality_Captures'].get_all_records()
         self.assertEqual([(r['GROUP'],r['REASON']) for r in rows],
-                         [('REJECTED','TRADE_HOLD'),('PRIOR_RULES','V4_ONLY')])
+                         [('REJECTED','TRADE_HOLD')])
+
+    def test_established_player_is_only_published_by_v6(self):
+        book,_ = self.run_engine(ai=True, traded=True, established=True)
+        row = book.tabs['Prop_EV'].get_all_records()[0]
+        self.assertEqual((row['TRADE_STATUS'], row['UNDER_RECOMMENDATION_STATUS']),
+                         ('ESTABLISHED', 'RESEARCH_ONLY'))
+        captures = book.tabs['Quality_Captures'].get_all_records()
+        self.assertEqual([(r['GROUP'], r['REASON']) for r in captures], [('ACCEPTED','V6_ONLY')])
+        self.assertIn('ESTABLISHED', captures[0]['WORKLOAD_CONTEXT'])
+
+    def test_v5_and_v6_score_their_own_history_windows(self):
+        from nba_role_audit import workload_context
+        def different_windows(*args, **kwargs):
+            result = workload_context(*args, **kwargs)
+            if not kwargs['replay_v5']:
+                dates = sorted(str(r['GAME_DATE'])[:10] for r in args[0])
+                result.update(WORKLOAD_STATUS='STABLE', WORKLOAD_BASELINE_SINCE=dates[-8])
+            return result
+        with patch('nba_role_audit.workload_context', side_effect=different_windows):
+            book,_ = self.run_engine(ai=True, established=True)
+        rows = book.tabs['Quality_Captures'].get_all_records()
+        self.assertEqual([r['REASON'] for r in rows], ['BOTH','BOTH'])
+        self.assertLess(rows[0]['MODEL_EV_PCT'], rows[1]['MODEL_EV_PCT'])
+        self.assertEqual(book.tabs['Daily_Picks'].get_all_records()[0]['MODEL_GAMES'], 8)
 
     def test_lower_needs_stable_role_to_reach_verified_board(self):
         def roles(day, now, starts, dates):

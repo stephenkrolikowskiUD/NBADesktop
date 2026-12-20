@@ -9,8 +9,9 @@ from workload_policy import number, trade_held
 CAPTURES, RESULTS, SUMMARY = 'Quality_Captures', 'Quality_Results', 'Quality_Summary'
 GROUPS = ('ACCEPTED', 'REJECTED', 'PRIOR_RULES')
 COMPARISONS = {
-    SELECTION_POLICY: ('V5|', 'V5 vs V4'),
-    PRIOR_SELECTION_POLICY: ('V4|', 'V4 vs V3'),
+    SELECTION_POLICY: ('V6|', 'V6 vs V5'),
+    PRIOR_SELECTION_POLICY: ('V5|', 'V5 vs V4'),
+    'qualified-ev-workload-gated-v4': ('V4|', 'V4 vs V3'),
     'qualified-ev-workload-gated-v3': ('', 'V3 vs V2'),
 }
 FIELDS = ('KEY', 'GROUP', 'REASON', 'DATE', 'RUN_ID', 'CAPTURED_AT', 'EVENT_ID', 'COMMENCE_TIME',
@@ -51,7 +52,7 @@ def snapshots(qualified, selected, published, prior, previous_workloads, roster,
     for pick in published:
         if not pick.get('PUBLICATION_ID') or pick['RUN_ID'] != run_id or pick['DATE'] != day:
             raise ValueError('Quality publication identity mismatch')
-        inputs.append(('ACCEPTED', 'BOTH' if quote(pick) in prior_keys else 'V5_ONLY', pick, pick['rank']))
+        inputs.append(('ACCEPTED', 'BOTH' if quote(pick) in prior_keys else 'V6_ONLY', pick, pick['rank']))
     for pick in qualified:
         if quote(pick) in selected_keys:
             # A failed or expired publication is not a workload rejection.
@@ -63,7 +64,7 @@ def snapshots(qualified, selected, published, prior, previous_workloads, roster,
     for rank, pick in enumerate(prior, 1):
         if quote(pick) in not_published:
             continue  # A failed publication is not a policy difference.
-        inputs.append(('PRIOR_RULES', 'BOTH' if quote(pick) in published_keys else 'V4_ONLY', pick, rank))
+        inputs.append(('PRIOR_RULES', 'BOTH' if quote(pick) in published_keys else 'V5_ONLY', pick, rank))
 
     rows = []
     for group, reason, pick, rank in inputs:

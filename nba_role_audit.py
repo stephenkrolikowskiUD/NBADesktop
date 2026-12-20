@@ -25,7 +25,7 @@ def injury_expiry(report, team, day, now):
     return None
 
 
-def workload_context(logs, player, report, day, now, season, *, rotation=None, prior=False):
+def workload_context(logs, player, report, day, now, season, *, rotation=None, prior=False, replay_v5=False):
     """Do not infer starting assignments or injury causality from box scores."""
     team = player.get('CURRENT_TEAM') or player.get('TEAM_ABBREVIATION')
     absent = [p.get('player', 'Unknown teammate') for p in report.get('players', [])
@@ -48,15 +48,15 @@ def workload_context(logs, player, report, day, now, season, *, rotation=None, p
                'valid_until': expiry_report.isoformat() if expiry_report else '',
                'role': player.get('STARTER_STATUS')}
     if rotation is not None:
-        from nba_rotation import POLICY, PRIOR_POLICY, reconcile
+        from nba_rotation import POLICY, PRIOR_POLICY, V5_POLICY, reconcile
         from role_history import instant
         context['rotation_v4'] = not prior
-        note = reconcile(history, context, player, report, rotation, prior=prior)
+        note = reconcile(history, context, player, report, rotation, prior=prior, replay_v5=replay_v5)
         expiry = instant(player.get('LINEUP_VALID_UNTIL'))
         if expiry and expiry_report:
             context['valid_until'] = min(expiry, expiry_report).isoformat()
         evidence = assess(history, context, day, now, 'NBA')
-        evidence['WORKLOAD_POLICY'] = PRIOR_POLICY if prior else POLICY
+        evidence['WORKLOAD_POLICY'] = PRIOR_POLICY if prior else V5_POLICY if replay_v5 else POLICY
         evidence['WORKLOAD_CONTEXT'] = note
         return evidence
     # Frozen v2 context for the prior-rule comparison.

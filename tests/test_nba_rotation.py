@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from nba_role_audit import workload_context
-from nba_rotation import lower_open, team_profiles, trade_protection
+from nba_rotation import lower_open, team_profiles, trade_protection, release_open
 from nba_readiness import cap_qualified_picks
 from workload_policy import classify
 
@@ -193,12 +193,105 @@ class RotationTests(unittest.TestCase):
             self.assertEqual(role['TRADE_STATUS'],'AWAITING_STABILITY')
         stale = trade_protection(evidence,games,'BOS',self.day,self.season,self.now+timedelta(hours=5))
         self.assertEqual(stale['TRADE_STATUS'],'AWAITING_STABILITY')
+        for replay in (False, True):
+            gate = dict(evidence, WORKLOAD_POLICY='nba-rotation-v4') if replay else evidence
+            role = trade_protection(gate,games,'BOS',self.day,self.season,self.now,replay_v5=replay)
+            for side in ('OVER','UNDER'):
+                pick = classify(dict(lean=side),role)
+                self.assertTrue(release_open(pick,self.now,self.day,replay_v5=replay))
+                self.assertFalse(release_open(pick,self.now+timedelta(hours=5),self.day,replay_v5=replay))
         conflict = trade_protection(evidence,games+[dict(self.logs[0],TEAM_ABBREVIATION='DAL')],
                                     'BOS',self.day,self.season,self.now)
         self.assertEqual(conflict['TRADE_STATUS'],'CONFLICTING_HISTORY')
         namesake = dict(self.logs[0], PLAYER_ID=123, GAME_DATE='2026-11-01')
         self.assertEqual(trade_protection(evidence, self.logs+[namesake], 'BOS', self.day, self.season,
                                           self.now)['TRADE_STATUS'], 'CONFLICTING_HISTORY')
+
+    def test_graduation_requires_twenty_distinct_single_team_games_not_just_time(self):
+        games = [dict(self.logs[0], GAME_DATE=f'2026-11-{i:02}') for i in range(1,21)]
+        old = dict(self.logs[0], GAME_DATE='2026-04-01', SEASON='2025-26', TEAM_ABBREVIATION='NYK')
+        self.player['LINEUP_VERIFIED'] = False
+        def apply(rows, replay=False):
+            evidence = self.evaluate()
+            if replay:
+                evidence['WORKLOAD_POLICY'] = 'nba-rotation-v4'
+            return trade_protection(evidence, [old]+rows, 'BOS', self.day, self.season, self.now,
+                                    replay_v5=replay)
+        almost = games[:-1] + [games[0], dict(games[-1], MIN=0), dict(games[-1], GAME_DATE=self.day)]
+        self.assertEqual(apply(almost)['TRADE_STATUS'], 'AWAITING_STABILITY')
+        self.assertEqual(apply(games, True)['TRADE_STATUS'], 'AWAITING_STABILITY')
+        for extra in [dict(old, SEASON=self.season, GAME_DATE='2026-10-28'),
+                      dict(games[0], PLAYER_ID=23), dict(games[0], PLAYER_ID=None)]:
+            self.assertNotEqual(apply(games+[extra])['TRADE_STATUS'], 'ESTABLISHED')
+        role = apply(games)
+        self.assertEqual(role['TRADE_STATUS'], 'ESTABLISHED')
+        self.assertEqual(classify(dict(lean='OVER'), role)['RECOMMENDATION_STATUS'], 'ELIGIBLE')
+        for side in ('UNDER', 'FADE'):
+            pick = classify(dict(lean=side),role)
+            self.assertEqual(pick['RECOMMENDATION_STATUS'], 'RESEARCH_ONLY')
+            self.assertFalse(release_open(pick, self.now, self.day))
+        for row in self.logs[-3:]:
+            row['MIN'] = 18
+        self.assertEqual(classify(dict(lean='OVER'),apply(games))['RECOMMENDATION_STATUS'], 'RESEARCH_ONLY')
+
+    def test_dressed_unused_is_not_a_return_but_new_evidence_is(self):
+        reserve = dict(self.bench[0], MIN=30)
+        roles = [dict(TEAM='BOS', ROLE_DATE=r['GAME_DATE'], PLAYER_NAME='Reserve', ROLE='BENCH',
+                      ABSENCES='[]', ROLE_VERIFIED=True, CONTEXT_VERIFIED=True, EVIDENCE_KIND='FINAL_LINEUP')
+                 for r in self.logs[-8:]]
+        box = [dict(r, PLAYER_NAME=f'Other{i}', PLAYER_ID=i+3, MIN=34)
+               for r in self.logs[-8:] for i in range(6)]
+        roster = [self.player,self.reserve]+[dict(CURRENT_TEAM='BOS',PLAYER_NAME=f'Other{i}') for i in range(6)]
+        def evidence(replay=False):
+            profile = team_profiles(self.logs+box+[reserve],roster,self.day,self.season,roles)['BOS']
+            return workload_context(self.logs,self.player,self.report,self.day,self.now,self.season,
+                                    rotation=profile,replay_v5=replay)
+        self.assertIn('Potential rotation return',evidence(True)['WORKLOAD_REASON'])
+        self.assertTrue(lower_open(evidence(), self.now, self.day))
+        self.report['players'] = [dict(team='BOS',player='Reserve',status='AVAILABLE')]
+        self.assertFalse(lower_open(evidence(), self.now, self.day))
+        self.report['players'] = []
+        self.reserve['STARTER_STATUS'] = 'STARTER'
+        self.assertFalse(lower_open(evidence(), self.now, self.day))
+        self.reserve.clear()
+        self.reserve.update(PLAYER_NAME='Reserve', CURRENT_TEAM='BOS')
+        roles[-1].update(PLAYER_NAME='Main', ROLE='STARTER', ABSENCES='["Reserve"]')
+        self.logs[-1]['ROLE_ABSENCES'] = '["Reserve"]'
+        self.assertFalse(lower_open(evidence(), self.now, self.day))
+
+    def test_light_bench_history_only_with_complete_window_and_no_new_absence(self):
+        self.bench = [dict(self.bench[0], MIN=27)] + self.bench[-3:]
+        roles = []
+        for i,r in enumerate(self.logs[-8:]):
+            if i < 5:
+                r['ROLE_ABSENCES'] = '["Reserve"]'
+            roles.append(dict(TEAM='BOS', ROLE_DATE=r['GAME_DATE'], PLAYER_NAME='Main' if i<5 else 'Reserve',
+                              ROLE='STARTER' if i<5 else 'BENCH', ABSENCES=r['ROLE_ABSENCES'],
+                              ROLE_VERIFIED=True, CONTEXT_VERIFIED=True, EVIDENCE_KIND='FINAL_LINEUP'))
+        # Complete the boxes for dressed games without adding a rotation departure.
+        extras = [dict(r, PLAYER_NAME=f'Other{i}', PLAYER_ID=i+3, MIN=33)
+                  for r in self.logs[-3:] for i in range(6)]
+        roster = [self.player,self.reserve]+[dict(CURRENT_TEAM='BOS',PLAYER_NAME=f'Other{i}') for i in range(6)]
+        def evidence(replay=False):
+            profile = team_profiles(self.logs+self.bench+extras,roster,self.day,self.season,roles)['BOS']
+            return workload_context(self.logs,self.player,self.report,self.day,self.now,self.season,
+                                    rotation=profile,replay_v5=replay)
+        self.assertFalse(lower_open(evidence(True), self.now, self.day, replay_v5=True))
+        self.assertTrue(lower_open(evidence(), self.now, self.day))
+        self.assertEqual(evidence()['WORKLOAD_HISTORY_N'], 8)
+        self.report['players'] = [dict(team='BOS', player='Reserve', status='QUESTIONABLE')]
+        self.assertFalse(lower_open(evidence(), self.now, self.day))
+        self.report['players'] = []
+        self.bench[-1]['MIN'] = 12
+        self.assertFalse(lower_open(evidence(), self.now, self.day))
+        self.bench[-1]['MIN'] = 7
+        reserve = self.bench.pop(-3)
+        for r in extras:
+            r['MIN'] = 34
+        self.assertFalse(lower_open(evidence(), self.now, self.day))
+        self.bench.append(reserve)
+        roles.pop()
+        self.assertFalse(lower_open(evidence(), self.now, self.day))
 
     def test_trade_candidate_does_not_spend_diversity_slot(self):
         previous = self.evaluate()

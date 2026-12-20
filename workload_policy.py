@@ -154,6 +154,9 @@ def assess(history, context, day, now, sport):
 
 
 def trade_held(workload):
+    if workload.get('TRADE_STATUS') == 'ESTABLISHED':
+        return not (workload.get('WORKLOAD_POLICY') == 'nba-rotation-v6'
+                    and (number(workload.get('NEW_TEAM_GAMES')) or 0) >= 20)
     return workload.get('TRADE_STATUS', 'NO_CHANGE') not in ('NO_CHANGE', 'CLEARED')
 
 
