@@ -91,6 +91,14 @@ def measure(rows, absent, holds=()):
 
 def assess(player, workload, logs, profile, report, day, now):
     """Judge raw evidence, not the live classifier's status or explanation."""
+    reason, data = workload_evidence(player, workload, logs, profile, report, day, now)
+    if reason:
+        return reason, {}
+    return measure(data['history'], data['absent'], data['holds'])
+
+
+def workload_evidence(player, workload, logs, profile, report, day, now):
+    """Shared pregame safety gates and reconciled copies for the shadow studies."""
     if (not workload.get('TRADE_STATUS') or trade_held(workload)
             or (workload['TRADE_STATUS'] == 'CLEARED' and not lower_open(workload, now, day))):
         return 'TRADE_HOLD', {}
@@ -139,7 +147,8 @@ def assess(player, workload, logs, profile, report, day, now):
         history.append(dict(date=d, team=team, min=minutes, opp=volume,
                             absences=r['ROLE_ABSENCES'], context_verified=True))
     ctx = dict(verified=True, role=role, team=team)
-    reconcile(history, ctx, player, report, profile)
+    events = {}
+    reconcile(history, ctx, player, report, profile, rotation_events=events)
     if not ctx['verified'] or not all(r['context_verified'] for r in history[:8]):
         holds.append('UNRESOLVED_CONTEXT')
     if ctx['teammate_uncertain']:
@@ -148,7 +157,8 @@ def assess(player, workload, logs, profile, report, day, now):
         holds.append('ROTATION_CHANGE')
     for r in history:
         r['outs'] = set(names(r['absences']))
-    return measure(history, set(ctx['teammate_absences']), holds)
+    return '', dict(history=history, games=games, absent=set(ctx['teammate_absences']),
+                    holds=holds, events=events)
 
 
 def _quote(p):
@@ -234,33 +244,37 @@ def capture(day, run_id, now, roster, workloads, logs, profiles, report, candida
 
 def save(book, rows):
     """Current explains all holds. Freeze the first actionable pair, never a refresh."""
+    return save_study(book, rows, CAPTURES, CURRENT, FIELDS)
+
+
+def save_study(book, rows, captures, current, fields, *, diagnostics=()):
     import gspread
     def tab(title):
         try:
             return book.worksheet(title)
         except gspread.exceptions.WorksheetNotFound:
-            return book.add_worksheet(title=title, rows=100, cols=len(FIELDS))
+            return book.add_worksheet(title=title, rows=100, cols=len(fields))
 
     def cells(row):
-        return [row[k] for k in FIELDS]
+        return [row[k] for k in fields]
 
-    history = tab(CAPTURES)
+    history = tab(captures)
     header = history.row_values(1)
     if not header:
-        history.update(range_name='A1', values=[list(FIELDS)], value_input_option='RAW')
-    elif header != list(FIELDS):
-        raise ValueError('Unexpected V7 capture headers')
+        history.update(range_name='A1', values=[list(fields)], value_input_option='RAW')
+    elif header != list(fields):
+        raise ValueError(f'Unexpected {captures} headers')
     existing = set(history.col_values(1))
     new = []
-    for row in rows:
+    for row in (*rows, *diagnostics):
         if row['DECISION'] != 'HELD' and row['KEY'] not in existing:
             new.append(cells(row))
             existing.add(row['KEY'])
     if new:
         history.append_rows(new, value_input_option='RAW')
         if not {r[0] for r in new}.issubset(history.col_values(1)):
-            raise RuntimeError('V7 capture readback failed')
-    replace_sheet_values(tab(CURRENT), [list(FIELDS)] + [cells(r) for r in rows])
+            raise RuntimeError(f'{captures} readback failed')
+    replace_sheet_values(tab(current), [list(fields)] + [cells(r) for r in rows])
     return len(new)
 
 
@@ -271,6 +285,23 @@ def _game(r):
 
 def report(captures, logs, boxes, published, today, previous=()):
     """Settle one outcome per quote, at the frozen price, for both arms."""
+    def valid(row):
+        return (row['POLICY'] in (STUDY, LEGACY_STUDY) and
+                row['DECISION'] in ('BOTH', 'V6_ONLY', 'V7_ONLY'))
+    results = grade_quotes(captures, logs, boxes, published, today, previous,
+                           [k for k in FIELDS if k not in MEASURES], valid,
+                           lambda row: row['DECISION'] != 'V7_ONLY')
+    return results, summarize(results)
+
+
+def _actuals(game):
+    volume = _volume(game)
+    return {'ACTUAL_OPP': volume if volume is not None else ''}
+
+
+def grade_quotes(captures, logs, boxes, published, today, previous, fields, valid, v6_selected,
+                 actuals=_actuals, scopes=('SCREEN', 'BOARD')):
+    """Settle all arms together. Only a V6 board pick requires a live receipt."""
     played, finals, receipts = defaultdict(list), defaultdict(list), defaultdict(list)
     for r in logs:
         played[_game(r)].append(r)
@@ -282,19 +313,20 @@ def report(captures, logs, boxes, published, today, previous=()):
             receipts[r.get('PUBLICATION_ID')].append(r)
     saved = {r['KEY']: r for r in previous if r.get('SOURCE') == 'FINAL_BOX'}
     results, seen = [], set()
+    empty_metrics = actuals({})
     for row in captures:
-        if (row['POLICY'] not in (STUDY, LEGACY_STUDY) or row['MODE'] != 'OBSERVATION_ONLY' or row['KEY'] != _key(row)
+        if (not valid(row) or row['MODE'] != 'OBSERVATION_ONLY' or row['KEY'] != _key(row)
                 or row['KEY'] in seen or not row['RUN_ID'] or not _market_ok(row)
-                or row['SCOPE'] not in ('SCREEN','BOARD') or row['DECISION'] not in ('BOTH','V6_ONLY','V7_ONLY')
+                or row['SCOPE'] not in scopes
                 or not row['team'] or not row['opponent'] or row['team'] == row['opponent']):
-            raise ValueError('Invalid or duplicate V7 capture')
+            raise ValueError('Invalid or duplicate workload capture')
         seen.add(row['KEY'])
-        result = {k: row[k] for k in FIELDS if k not in MEASURES}
-        result.update(HIT='PENDING', ACTUAL_STAT='', ACTUAL_MIN='', ACTUAL_OPP='', NET_UNITS='', SOURCE='')
+        result = {k: row[k] for k in fields}
+        result.update(HIT='PENDING', ACTUAL_STAT='', ACTUAL_MIN='', **empty_metrics, NET_UNITS='', SOURCE='')
         results.append(result)
         if row['DATE'] >= today:
             continue
-        if row['SCOPE'] == 'BOARD' and row['DECISION'] != 'V7_ONLY':
+        if row['SCOPE'] == 'BOARD' and v6_selected(row):
             matches = receipts[row['PUBLICATION_ID']]
             if (len(matches) != 1 or _quote(matches[0]) != _quote(row)
                     or any(matches[0].get(k) != row[k] for k in ('RUN_ID','team','opponent'))):
@@ -306,7 +338,8 @@ def report(captures, logs, boxes, published, today, previous=()):
         # them with a stale season log or carry a grade to a different quote.
         if not finals[key] and old and _quote(old) == _quote(row) and all(
                 old.get(k) == row[k] for k in ('RUN_ID','CAPTURED_AT','team','opponent')):
-            result.update(SOURCE='FINAL_BOX', ACTUAL_MIN=old['ACTUAL_MIN'], ACTUAL_OPP=old['ACTUAL_OPP'])
+            result.update(SOURCE='FINAL_BOX', ACTUAL_MIN=old['ACTUAL_MIN'])
+            result.update({k: old.get(k, '') for k in empty_metrics})
             if old['HIT'] == 'DNP':
                 result['HIT'] = 'DNP'
                 continue
@@ -322,13 +355,12 @@ def report(captures, logs, boxes, published, today, previous=()):
                 continue
             if (number(game.get('MIN')) or 0) <= 0:
                 continue
-            volume = _volume(game)
-            result.update(ACTUAL_MIN=game['MIN'], ACTUAL_OPP=volume if volume is not None else '')
+            result.update(ACTUAL_MIN=game['MIN'], **actuals(game))
             actual = number(game.get(row['prop_type']))
         if actual is not None:
             result['ACTUAL_STAT'] = actual
             result['HIT'], result['NET_UNITS'] = _settle(row, actual)
-    return results, summarize(results)
+    return results
 
 
 def summarize(results):

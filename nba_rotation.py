@@ -216,7 +216,8 @@ def _rotation_evidence(profiles, dates, by_player, roster, roles):
                 profile['light_bench'][key] = max(minutes)
 
 
-def reconcile(history, context, player, report, profile, *, prior=False, replay_v5=False):
+def reconcile(history, context, player, report, profile, *, prior=False, replay_v5=False,
+              rotation_events=None):
     """Reconcile official outs with incomplete projected inactive lists.
 
     Apply the same reserve exclusions to today and every historical game.
@@ -283,6 +284,8 @@ def reconcile(history, context, player, report, profile, *, prior=False, replay_
         for label, keys in [('Recent rotation departure', departures), ('New arrival', arrivals),
                             ('Unresolved trade', pending), ('Potential rotation return', returns)]:
             if keys:
+                if rotation_events is not None:
+                    rotation_events[label] = set(keys)
                 changes.append(label + ': ' + ', '.join(profile['labels'].get(k, k) for k in sorted(keys)))
         if changes:
             context['rotation_change'] = '; '.join(changes)

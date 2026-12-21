@@ -132,7 +132,7 @@ class SourcesTests(unittest.TestCase):
 
 
 class GraderIntegrationTests(unittest.TestCase):
-    def grade(self,final_rows,changed=False,missing_column=False,partial=False):
+    def grade(self,final_rows,changed=False,missing_column=False,partial=False,extra_tabs=None):
         day=(datetime.now().date()-timedelta(days=1)).isoformat()
         headers=['DATE','player','team','prop_type','line','lean','HIT','ACTUAL_STAT','RESULT','RUN_NUMBER','confidence']
         ws=Sheet([headers,[day,'BOS Player 0','BOS','PTS','19.5','OVER','','','','1','LEAN']])
@@ -156,6 +156,9 @@ class GraderIntegrationTests(unittest.TestCase):
             def add_worksheet(self,title,rows,cols):
                 self.tabs[title]=Sheet();return self.tabs[title]
         book=Book()
+        if extra_tabs:
+            book.tabs.update(extra_tabs)
+        self.tabs=book.tabs
         client=type('Client',(),{'open_by_key':lambda self,key:book})()
         with tempfile.TemporaryDirectory() as backup, contextlib.ExitStack() as stack:
             stack.enter_context(patch('gspread.authorize',return_value=client));stack.enter_context(patch('google.oauth2.service_account.Credentials.from_service_account_info',return_value=object()))
@@ -175,6 +178,28 @@ class GraderIntegrationTests(unittest.TestCase):
     def test_played_final(self):
         row={'PLAYER_NAME':'BOS Player 0','PTS':20,'REB':10,'AST':10,'STL':1,'BLK':1,'TOV':2,'FG3M':2,'MIN':30,'DNP':False}
         result=self.grade([row]);self.assertEqual(result['HIT'],'YES');self.assertEqual(result['ACTUAL_STAT'],'20.0')
+    def test_v8_shadow_grade_is_separate_from_live_picks(self):
+        import nba_workload_v8 as v8
+        day=(datetime.now().date()-timedelta(days=2)).isoformat()
+        capture=dict.fromkeys(v8.FIELDS,'')
+        capture.update(DATE=day, SCOPE='SCREEN', player='Research Player', team='DET', opponent='BOS',
+                       prop_type='RA', lean='UNDER', line=6.5, ODDS=-125, BOOK='test',
+                       DECISION='V8_ONLY', V6_PICK='NO', V7_PICK='NO', V8_PICK='YES', V8_CHECK='STABLE',
+                       QUOTE_TIME=day+'T18:00:00Z', CAPTURED_AT=day+'T18:05:00Z', COMMENCE_TIME=day+'T22:00:00Z',
+                       POLICY=v8.STUDY, V7_POLICY=v8.v7.STUDY, MODE='OBSERVATION_ONLY', RUN_ID='run', EVENT_ID='evt')
+        capture['KEY']=v8.v7._key(capture)
+        log=dict(PLAYER_NAME='Research Player',TEAM_ABBREVIATION='DET',GAME_OPP='BOS',GAME_DATE=day,
+                 RA=6,REB=4,AST=2,MIN=32,FGA=11,FTA=2,TOV=4)
+        live=self.grade([],extra_tabs={v8.CAPTURES:Sheet([list(capture),list(capture.values())]),
+                                        'Player_Stats':Sheet([list(log),list(log.values())])})
+        self.assertEqual(live['HIT'],'')
+        self.assertEqual(len(self.tabs['Daily_Picks'].get_all_records()),1)
+        result=self.tabs[v8.RESULTS].get_all_records()[0]
+        self.assertEqual((result['HIT'],result['NET_UNITS'],result['ACTUAL_TOV']),('YES',.8,4))
+        self.assertAlmostEqual(result['ACTUAL_SHOT'],11.88)
+        group=next(r for r in self.tabs[v8.SUMMARY].get_all_records() if
+                   (r['SCOPE'],r['SIDE'],r['PROP'],r['GROUP'])==('SCREEN','UNDER','RA','V8_ONLY'))
+        self.assertEqual(group['ROI_PCT'],80)
     def test_missing_player_stays_pending(self):self.assertEqual(self.grade([])['HIT'],'')
     def test_other_final_game_does_not_imply_dnp(self):
         row={'PLAYER_NAME':'Another Player','PTS':20,'REB':10,'AST':10,'STL':1,'BLK':1,'TOV':2,'FG3M':2,'MIN':30,'DNP':False}

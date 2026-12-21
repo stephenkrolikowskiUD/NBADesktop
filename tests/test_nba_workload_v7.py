@@ -9,7 +9,7 @@ from nba_readiness import qualify_model_picks
 from test_nba_readiness import Workbook
 
 
-class WorkloadStudyTests(unittest.TestCase):
+class WorkloadFixture:
     def setUp(self):
         self.day = '2026-12-20'
         self.now = datetime(2026, 12, 20, 18, tzinfo=timezone.utc)
@@ -52,6 +52,8 @@ class WorkloadStudyTests(unittest.TestCase):
         self.assertEqual(before,[qualified,self.w,self.logs,self.profile,self.roster])
         return rows
 
+
+class WorkloadStudyTests(WorkloadFixture, unittest.TestCase):
     def test_observation_and_uncapped_opportunity_are_separate(self):
         board, screen = self.capture()
         self.assertEqual([board['SCOPE'],screen['SCOPE']],['BOARD','SCREEN'])

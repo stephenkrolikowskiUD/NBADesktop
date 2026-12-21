@@ -337,6 +337,18 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(board(book),board(failed))
         self.assertNotIn(study.CAPTURES,failed.tabs)
         self.assertEqual(len(failed.tabs['Quality_Captures'].get_all_records()),2)
+        import nba_workload_v8 as v8
+        self.assertIn(v8.CAPTURES, failed.tabs)
+        rows = book.tabs[v8.CAPTURES].get_all_records()
+        self.assertEqual([(r['SCOPE'], r['V6_PICK'], r['V7_PICK']) for r in rows],
+                         [('BOARD', 'YES', 'YES'), ('SCREEN', 'YES', 'YES')])
+        self.assertEqual(rows[0]['PUBLICATION_ID'], book.tabs['Daily_Picks'].get_all_records()[0]['PUBLICATION_ID'])
+        with patch.object(v8, 'save', side_effect=RuntimeError('unavailable')):
+            failed,_ = self.run_engine(ai=True)
+        self.assertEqual(board(book),board(failed))
+        self.assertIn(study.CAPTURES, failed.tabs)
+        self.assertNotIn(v8.CAPTURES, failed.tabs)
+        self.assertEqual(len(failed.tabs['Quality_Captures'].get_all_records()),2)
 
     def test_established_player_is_only_published_by_v6(self):
         book,_ = self.run_engine(ai=True, traded=True, established=True)
@@ -374,6 +386,8 @@ class EngineTests(unittest.TestCase):
             book,_=self.run_engine(ai=True, lower=True)
         picks=book.tabs['Daily_Picks'].get_all_records()
         self.assertEqual([(r['lean'],r['WORKLOAD_STATUS']) for r in picks], [('UNDER','STABLE')])
+        self.assertEqual([r['DECISION'] for r in book.tabs['Workload_V8_Captures'].get_all_records()],
+                         ['V6+V7+V8', 'V6+V7+V8'])
         self.assertEqual(book.tabs['Quality_Captures'].get_all_records()[0]['GROUP'], 'ACCEPTED')
         held,_=self.run_engine(ai=True, lower=True)
         self.assertNotIn('Daily_Picks',held.tabs)
@@ -401,6 +415,8 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual({r['V6_WORKLOAD'] for r in rows}, {status})
                 self.assertEqual([(r['SCOPE'],r['lean'],r['DECISION'],r['MATCH_N']) for r in rows],
                                  [('BOARD','UNDER','V7_ONLY',4),('SCREEN','UNDER','V7_ONLY',4)])
+                self.assertEqual([r['DECISION'] for r in book.tabs['Workload_V8_Captures'].get_all_records()],
+                                 ['V7+V8', 'V7+V8'])
 
     def test_failed_game_keeps_successful_props_and_marks_degraded(self):
         book,_=self.run_engine(ai=True,props_failure=True)

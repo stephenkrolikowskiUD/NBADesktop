@@ -907,6 +907,32 @@ except Exception as error:
     runlog.warn(f'V7 observation report failed: {type(error).__name__}')
     print(f'WARNING: observation-only V7 report failed: {error}')
 
+try:
+    import nba_workload_v8 as v8
+    v8_captures = sh.worksheet(v8.CAPTURES).get_all_records()
+    if v8_captures:
+        if not player_logs:
+            raise ValueError('No player logs; retaining previous V8 results')
+        try:
+            v8_previous = sh.worksheet(v8.RESULTS).get_all_records()
+        except gspread.exceptions.WorksheetNotFound:
+            v8_previous = []
+        v8_results, v8_summary = v8.report(v8_captures, player_logs, box_lookup.values(),
+                                          df_all.to_dict('records'), today_str, v8_previous)
+        for tab, rows in [(v8.RESULTS, v8_results), (v8.SUMMARY, v8_summary)]:
+            if not pick_perf_safe_upload(sh, tab, pd.DataFrame(rows)):
+                raise RuntimeError('Could not publish ' + tab)
+            runlog.record_write(tab, len(rows))
+        for row in v8_summary:
+            if row['SIDE'] == 'UNDER' and row['PROP'] == 'ALL' and row['GROUP'] == 'V8_ONLY':
+                print(f"V8-only observed lowers ({row['SCOPE']}): "
+                      f"{row['PICKS']} total, {row['PENDING']} pending")
+except gspread.exceptions.WorksheetNotFound:
+    print('V8 workload study has not captured a slate yet.')
+except Exception as error:
+    runlog.warn(f'V8 observation report failed: {type(error).__name__}')
+    print(f'WARNING: observation-only V8 report failed: {error}')
+
 # Keep the exit handler for earlier crashes only. A failed verification must
 # stop the workflow, not trigger another blind append during shutdown.
 atexit.unregister(runlog.finalize_and_write)

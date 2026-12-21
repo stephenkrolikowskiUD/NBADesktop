@@ -572,6 +572,73 @@ pushes. Hit percentage excludes pushes. DNPs and pending rows count toward
 neither return nor hit rate. Compare over multiple slates before interpreting
 differences. None of these study rows feed back into rankings.
 
+### V8 prop workload study (observation only)
+
+Run the normal **NBA Engine** and then **NBA Grader**. No extra secrets,
+odds requests or separate workflow. The study starts with the first new
+pregame run; it does not recreate predictions from completed games. The
+live V6 board, its model, prices, EV floors, ranks and entries are unchanged.
+
+- `Workload_V8_Current`: latest qualified quotes for the run, including
+  holds. Confirm DATE/RUN_ID against NBA_Status. Compare V6_PICK, V7_PICK and
+  V8_PICK. V8_CHECK explains holds, COMPONENTS lists the market inputs, and
+  ROTATION_DETAIL shows the comparable sample for each change. V7_LOWER_CHECK
+  is not an over decision. Blank measurements mean missing evidence.
+- `Workload_V8_Captures`: first quote at which any of the three selects,
+  keyed by study, scope, date, event, player, prop and side. Refreshes cannot
+  change the captured line, odds, book, decision or timestamp. A first
+  unanimously held SCREEN rotation case is frozen separately under
+  ROTATION_AUDIT. It cannot consume the first actionable quote.
+- `Workload_V8_Results`: one outcome shared by all arms on that quote,
+  including minutes, actual stat, shooting volume and turnovers where available.
+  Same settlement rules as V7 below. The grader starts with prior game dates.
+- `Workload_V8_Summary`: start with BOARD / UNDER / ALL (prop), then
+  examine individual props. V8_ONLY means neither baseline selected it.
+  V8_NOT_V6 and V8_NOT_V7 show pairwise additions; reverse groups show
+  removals. Hit rates exclude pushes, ROI includes pushes at zero net,
+  and DNP/pending do not count toward either. ROTATION_AUDIT / ALL_HELD
+  measures hypothetical outcomes only. Never add overlapping groups or scopes.
+
+BOARD compares the verified V6 publication with capped replays of the same
+nominations. SCREEN measures uncapped eligibility, not publication. V8
+uses the same instant and exact V7 snapshot, not separate historical tabs.
+Compare arms within this study, not V7's earlier first prices. Selection
+may change after a later lineup update. Neither replay feeds live picks.
+
+**Policy `v8-prop-workload-shadow-1`.** Apply stability checks to both
+sides, retaining V6 over exclusions, trade safeguards and V7's pregame
+identity, freshness, injury, role and 13-game requirements. A shift is a
+hold, not a prediction in the opposite direction. Compare the last three
+games with the preceding five and ten, in volume and per 36 minutes.
+Flag a change at the larger of the absolute and relative thresholds:
+
+| Prop | Workload proxy | Absolute | Relative |
+| --- | --- | ---: | ---: |
+| All | Minutes (not per 36) | 3 | 15% |
+| PTS | FGA + 0.44 FTA, **excluding turnovers** | 2 | 25% |
+| FG3M | Three-point attempts | 1.5 | 25% |
+| REB | Rebounds | 1.5 | 25% |
+| AST | Assists | 1 | 30% |
+| STL / BLK | Corresponding count | 0.75 | 50% |
+
+PR, PA, RA and PRA must pass each relevant component; a change in shots
+alone cannot veto RA. Report TOV separately. Rebounds and assists are box
+proxies, not chances or potential assists. More than two minutes outliers
+in eight is a hold. Require three matches in the last eight for adjusted
+absences outside the rotation study; check both the combined context and
+individual absences for shifts. These thresholds are prospective hypotheses.
+
+For arrivals, departures and possible returns, compare actual appearances
+vs supported absences in the 13 games. Require three of each per changed
+teammate and three games matching the intended combination together.
+Control for the other high-minute teammates (at least three appearances
+averaging 24+ minutes) against current absence reports. Missing logs alone
+do not establish absence: use inactive lists, final bench listings with
+230+ team minutes, or other-team appearances bracketing a transfer.
+Unresolved trades, new starters without comparable roles, thin evidence
+or material minutes/component shifts remain holds. Same-game appearances
+are not proof of shared floor time or causation.
+
 ### V7 workload challenger (observation only)
 
 The engine runs this study **after** live v6 publication and the existing

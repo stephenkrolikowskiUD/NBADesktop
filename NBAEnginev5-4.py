@@ -2646,6 +2646,7 @@ except Exception as error:
     print(f'WARNING: observation-only minutes study not saved: {error}')
 
 # After publication and the existing audits. No V7 output is an engine input.
+v7_rows = None
 try:
     import nba_workload_v7 as v7
     v7_teams = {**full_to_abbr, 'LA Clippers': 'LAC', 'Los Angeles Clippers': 'LAC'}
@@ -2662,6 +2663,24 @@ try:
 except Exception as error:
     runlog.warn(f'V7 observation failed: {type(error).__name__}')
     print(f'WARNING: observation-only V7 study not saved: {error}')
+
+# Reuse the pregame snapshot, not a fresh odds pull or a previous sheet run.
+try:
+    import nba_workload_v8 as v8
+    if v7_rows is None:
+        raise RuntimeError('Missing comparison snapshot')
+    v8_rows = v8.capture(v7_rows, role_roster, workload_evidence, workload_logs, profiles,
+                         injury_report, rotation_logs, retained_roles, normalizePlayerName)
+    v8_added = v8.save(sh, v8_rows)
+    runlog.record_write(v8.CURRENT, len(v8_rows))
+    runlog.record_write(v8.CAPTURES, v8_added)
+    for scope in ('BOARD', 'SCREEN'):
+        lowers = [r for r in v8_rows if r['lean'] == 'UNDER' and r['SCOPE'] == scope]
+        print(f'V8 observation only ({scope}): {len(lowers)} lower checks,',
+              {arm: sum(r[arm + '_PICK'] == 'YES' for r in lowers) for arm in v8.ARMS})
+except Exception as error:
+    runlog.warn(f'V8 observation failed: {type(error).__name__}')
+    print(f'WARNING: observation-only V8 study not saved: {error}')
 
 print("\n" + "=" * 60)
 print("🏀 NBA ENGINE v8.5 — RUN COMPLETE")
