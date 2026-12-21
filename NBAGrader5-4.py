@@ -881,6 +881,31 @@ except Exception as error:
     runlog.warn(f'Quality report failed: {type(error).__name__}')
     print(f'WARNING: quality comparison failed: {error}')
 
+try:
+    import nba_workload_v7 as v7
+    v7_captures = sh.worksheet(v7.CAPTURES).get_all_records()
+    if v7_captures:
+        if not player_logs:
+            raise ValueError('No player logs; retaining previous V7 results')
+        try:
+            v7_previous = sh.worksheet(v7.RESULTS).get_all_records()
+        except gspread.exceptions.WorksheetNotFound:
+            v7_previous = []
+        v7_results, v7_summary = v7.report(v7_captures, player_logs, box_lookup.values(),
+                                          df_all.to_dict('records'), today_str, v7_previous)
+        for tab, rows in [(v7.RESULTS, v7_results), (v7.SUMMARY, v7_summary)]:
+            if not pick_perf_safe_upload(sh, tab, pd.DataFrame(rows)):
+                raise RuntimeError('Could not publish ' + tab)
+            runlog.record_write(tab, len(rows))
+        for row in v7_summary:
+            if row['SIDE'] == 'UNDER' and row['GROUP'] == 'V7_ONLY':
+                print(f"V7-only observed lowers ({row['SCOPE']}): {row['PICKS']} total, {row['PENDING']} pending")
+except gspread.exceptions.WorksheetNotFound:
+    print('V7 workload study has not captured a slate yet.')
+except Exception as error:
+    runlog.warn(f'V7 observation report failed: {type(error).__name__}')
+    print(f'WARNING: observation-only V7 report failed: {error}')
+
 # Keep the exit handler for earlier crashes only. A failed verification must
 # stop the workflow, not trigger another blind append during shutdown.
 atexit.unregister(runlog.finalize_and_write)

@@ -2645,6 +2645,24 @@ try:
 except Exception as error:
     print(f'WARNING: observation-only minutes study not saved: {error}')
 
+# After publication and the existing audits. No V7 output is an engine input.
+try:
+    import nba_workload_v7 as v7
+    v7_teams = {**full_to_abbr, 'LA Clippers': 'LAC', 'Los Angeles Clippers': 'LAC'}
+    v7_matchups = {eid: {v7_teams.get(event.get(side)) for side in ('home_team', 'away_team')}
+                   for eid, event in events_by_id.items()} if audit_candidates else {}
+    v7_rows = v7.capture(today_str, RUN_ID, datetime.now(pytz.UTC), role_roster,
+                         workload_evidence, workload_logs, profiles, injury_report, audit_candidates,
+                         model_evidence, quality_pool, df_picks.to_dict('records'), normalizePlayerName,
+                         v7_matchups)
+    v7_added = v7.save(sh, v7_rows)
+    runlog.record_write(v7.CURRENT, len(v7_rows))
+    runlog.record_write(v7.CAPTURES, v7_added)
+    print(f'V7 observation only: {len(v7_rows)} checks, {v7_added} new paired captures')
+except Exception as error:
+    runlog.warn(f'V7 observation failed: {type(error).__name__}')
+    print(f'WARNING: observation-only V7 study not saved: {error}')
+
 print("\n" + "=" * 60)
 print("🏀 NBA ENGINE v8.5 — RUN COMPLETE")
 print("=" * 60)

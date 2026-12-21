@@ -571,3 +571,47 @@ units and ROI assume one unit per settled selection including zero-profit
 pushes. Hit percentage excludes pushes. DNPs and pending rows count toward
 neither return nor hit rate. Compare over multiple slates before interpreting
 differences. None of these study rows feed back into rankings.
+
+### V7 workload challenger (observation only)
+
+The engine runs this study **after** live v6 publication and the existing
+quality and minutes studies. No new odds calls, nominations, ranking weights,
+dashboard inputs or entries. Both arms use the same pregame quotes, v6 model
+estimates and EV floors. Over eligibility is unchanged. The existing diversity
+cap can still change the mix when a lower enters or leaves the replay.
+
+- `Workload_V7_Current`: most recent run's market-qualified checks, including
+  HELD (neither arm selected the quote). Check DATE and RUN_ID against NBA_Status.
+  V7_LOWER_CHECK describes the player, not an over recommendation.
+- `Workload_V7_Captures`: first valid quote where either arm selects, per
+  scope, date, event, player, market and side. Later refreshes do not overwrite
+  that decision, line, book or American price. No historical backfill.
+- `Workload_V7_Results`: grader matches prior dates by player, team, opponent
+  and game date, using existing final boxes or unique played logs. Published
+  rows also need a matching verified receipt. Missing or ambiguous results
+  stay pending. A DNP requires explicit final evidence.
+- `Workload_V7_Summary`: start with BOARD / UNDER; compare V6, V7, BOTH,
+  V7_ONLY (would add) and V6_ONLY (would remove). One unit per settled side;
+  wins pay at the captured odds, pushes return stake and are excluded from
+  hit rate. Pending and DNP rows have no return. Overlapping groups are not
+  additive and props on one game or player are not independent.
+
+BOARD compares published v6 picks to a capped replay on the same qualified
+nominations. SCREEN compares uncapped eligibility across priced, model-qualified
+markets, even if never nominated. SCREEN is not a second board. Do not sum
+the two or interpret screen-only rows as publication receipts. The first paired
+decision can precede a later v6 publication. This is not a replacement for the
+live publication ledger or the v6 versus v5 quality study.
+
+V7 tests relaxing only the exact teammate-history veto. Trade holds, stale or
+unverified roles, unresolved injuries, returns, restrictions and other workload
+vetoes remain holds. Require 13 same-team appearances with consistent identity
+and verified starter/bench assignment, including the latest eight team games.
+Compare the last three with both the preceding five and preceding ten. Use
+v6 minutes and opportunity bands plus a per-36 opportunity shift of at least
+max(2, 25%). More than two of the last eight outside either individual band
+against the earlier ten is volatile. Opportunities = FGA + 0.44 FTA + TOV.
+Require at least three matches to today's adjusted absences in the eight.
+Compare matching vs different games and each changed teammate listed out vs
+not listed out, using the same bands where both groups have at least two games.
+These are prospective heuristics, not fitted probabilities or causal evidence.

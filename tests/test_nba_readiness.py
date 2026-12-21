@@ -202,7 +202,7 @@ class EngineTests(unittest.TestCase):
                                         team='LAL', points=25) for i in range(1,21)])
         if lower:
             fresh=pd.DataFrame([log_row((datetime.fromisoformat(today)-timedelta(days=i)).date().isoformat(),
-                                        team='LAL', points=6) for i in range(1,11)])
+                                        team='LAL', points=6) for i in range(1,14)])
         book=existing_book if existing_book is not None else Workbook(seed)
         roster=pd.DataFrame([{'DISPLAY_FIRST_LAST':'Example Player','TEAM_ABBREVIATION':'LAL'}])
         market_line=2.5 if prop_type=='AST' else 10.5
@@ -323,6 +323,21 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([(r['GROUP'],r['REASON']) for r in rows],
                          [('REJECTED','TRADE_HOLD')])
 
+    def test_v7_capture_and_storage_failure_cannot_change_publication(self):
+        import nba_workload_v7 as study
+        book,_ = self.run_engine(ai=True)
+        rows = book.tabs[study.CAPTURES].get_all_records()
+        self.assertEqual([(r['SCOPE'],r['DECISION']) for r in rows], [('BOARD','BOTH'),('SCREEN','BOTH')])
+        self.assertEqual(rows[0]['PUBLICATION_ID'],book.tabs['Daily_Picks'].get_all_records()[0]['PUBLICATION_ID'])
+        with patch.object(study,'save',side_effect=RuntimeError('unavailable')):
+            failed,_ = self.run_engine(ai=True)
+        def board(book):
+            return [[r[k] for k in ('player','prop_type','lean','line','rank','ODDS','MODEL_EV_PCT','SELECTION_POLICY')]
+                    for r in book.tabs['Daily_Picks'].get_all_records()]
+        self.assertEqual(board(book),board(failed))
+        self.assertNotIn(study.CAPTURES,failed.tabs)
+        self.assertEqual(len(failed.tabs['Quality_Captures'].get_all_records()),2)
+
     def test_established_player_is_only_published_by_v6(self):
         book,_ = self.run_engine(ai=True, traded=True, established=True)
         row = book.tabs['Prop_EV'].get_all_records()[0]
@@ -364,6 +379,24 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn('Daily_Picks',held.tabs)
         rows=held.tabs['Quality_Captures'].get_all_records()
         self.assertEqual([(r['GROUP'],r['REASON']) for r in rows], [('REJECTED','WORKLOAD')])
+
+    def test_v7_only_lower_never_publishes(self):
+        def roles(day, now, starts, dates):
+            common = dict(PLAYER_NAME='Example Player', PLAYER_ID=1, TEAM='LAL', ROLE='STARTER',
+                          ROLE_VERIFIED=True, CONTEXT_VERIFIED=True, SOURCE='fixture', CONFIDENCE='CONFIRMED',
+                          OBSERVED_AT=now.isoformat(), ABSENCES='[]', UNCERTAIN=False)
+            current = dict(common, ROLE_DATE=day, EVIDENCE_KIND='PREGAME_OBSERVATION',
+                           VALID_UNTIL=(now+timedelta(hours=2)).isoformat(), GAME_START=starts['LAL'])
+            recent = sorted(dates,reverse=True)[:4]
+            return [current]+[dict(common,ROLE_DATE=d,EVIDENCE_KIND='FINAL_LINEUP',
+                                   ABSENCES='[]' if d in recent else '["Other"]') for d in dates], []
+        with patch('nba_roles.fetch_roles',side_effect=roles):
+            book,_ = self.run_engine(ai=True, lower=True)
+        self.assertNotIn('Daily_Picks',book.tabs)
+        self.assertEqual(book.tabs['Quality_Captures'].get_all_records()[0]['GROUP'],'REJECTED')
+        rows = book.tabs['Workload_V7_Captures'].get_all_records()
+        self.assertEqual([(r['SCOPE'],r['lean'],r['DECISION'],r['MATCH_N']) for r in rows],
+                         [('BOARD','UNDER','V7_ONLY',4),('SCREEN','UNDER','V7_ONLY',4)])
 
     def test_failed_game_keeps_successful_props_and_marks_degraded(self):
         book,_=self.run_engine(ai=True,props_failure=True)
