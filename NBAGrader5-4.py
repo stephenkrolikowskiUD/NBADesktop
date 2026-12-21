@@ -899,7 +899,8 @@ try:
             runlog.record_write(tab, len(rows))
         for row in v7_summary:
             if row['SIDE'] == 'UNDER' and row['GROUP'] == 'V7_ONLY':
-                print(f"V7-only observed lowers ({row['SCOPE']}): {row['PICKS']} total, {row['PENDING']} pending")
+                print(f"{row['POLICY']} V7-only observed lowers ({row['SCOPE']}): "
+                      f"{row['PICKS']} total, {row['PENDING']} pending")
 except gspread.exceptions.WorksheetNotFound:
     print('V7 workload study has not captured a slate yet.')
 except Exception as error:

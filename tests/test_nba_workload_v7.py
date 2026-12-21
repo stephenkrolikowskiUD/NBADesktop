@@ -22,7 +22,7 @@ class WorkloadStudyTests(unittest.TestCase):
                             LINEUP_DATE=self.day, LINEUP_CONFIDENCE='PROJECTED', LINEUP_SOURCE='fixture',
                             LINEUP_CHECKED_AT=stamp, LINEUP_VALID_UNTIL=expiry)]
         self.w = dict(WORKLOAD_POLICY=study.POLICY, WORKLOAD_DATE=self.day, WORKLOAD_STATUS='UNKNOWN',
-                      WORKLOAD_REASON=study.MISMATCH, WORKLOAD_CHECKED_AT=stamp, WORKLOAD_VALID_UNTIL=expiry,
+                      WORKLOAD_REASON='No matching baseline', WORKLOAD_CHECKED_AT=stamp, WORKLOAD_VALID_UNTIL=expiry,
                       WORKLOAD_HISTORY_N=13, TRADE_STATUS='NO_CHANGE', OVER_RECOMMENDATION_STATUS='ELIGIBLE')
         self.logs = [dict(GAME_DATE=f'2026-12-{19-i:02}', TEAM_ABBREVIATION='BOS', SEASON='2026-27',
                           PLAYER_NAME='A', PLAYER_ID=1, MIN=30, FGA=14, FTA=4, TOV=2, STARTER_STATUS='STARTER',
@@ -61,18 +61,56 @@ class WorkloadStudyTests(unittest.TestCase):
         self.model['a','PTS',20.]['UNDER']['ev']=4
         self.assertEqual(self.capture(),[])
 
+    def test_v6_classification_and_reason_are_not_shadow_inputs(self):
+        for status in ('CHANGING', 'UNKNOWN'):
+            with patch.dict(self.w, WORKLOAD_STATUS=status, WORKLOAD_REASON='Unrelated live message'):
+                board, screen = self.capture()
+                for row in (board,screen):
+                    self.assertEqual(row['V6_WORKLOAD'], status)
+                    self.assertEqual(row['V7_LOWER_CHECK'], 'STABLE')
+                    self.assertEqual(row['DECISION'], 'V7_ONLY')
+                    self.assertEqual(row['MATCH_N'], 4)
+                with patch.dict(self.logs[0], MIN=49):
+                    changed = self.capture()[0]
+                    self.assertIn('LONG_SHIFT', changed['V7_LOWER_CHECK'])
+                    self.assertEqual(changed['DECISION'], 'HELD')
+
+    def test_changing_player_with_known_absence_can_be_measured(self):
+        # A new absence relative to the last game, but four earlier comparable games.
+        self.w.update(WORKLOAD_STATUS='CHANGING', WORKLOAD_REASON='New teammate absence relative to last appearance')
+        self.report['players'] = [dict(team='BOS',player='Other',status='OUT')]
+        self.assertEqual(self.capture()[0]['DECISION'], 'V7_ONLY')
+        self.report['players'][0]['status'] = 'QUESTIONABLE'
+        row = self.capture()[0]
+        self.assertEqual(row['DECISION'], 'HELD')
+        self.assertEqual(row['V7_LOWER_CHECK'], 'TEAMMATE_UNCERTAIN')
+        self.assertEqual(row['RECENT_MIN'], 30)
+        self.assertEqual(row['MATCH_N'], '')
+        self.report['players'].clear()
+        self.profile.update(departures={'other'}, labels={'other':'Other'})
+        row = self.capture()[0]
+        self.assertEqual((row['V7_LOWER_CHECK'],row['DECISION']), ('ROTATION_CHANGE','HELD'))
+
     def test_safeguards_and_short_window(self):
-        for column,value in [('TRADE_STATUS','OBSERVATION_ONLY'),('WORKLOAD_STATUS','CHANGING'),
-                             ('WORKLOAD_REASON',study.MISMATCH+'; another hold'),
+        for column,value in [('TRADE_STATUS','OBSERVATION_ONLY'),('TRADE_STATUS',''),
+                             ('TRADE_STATUS','CLEARED'),('TRADE_STATUS','CONFLICTING_HISTORY'),
                              ('WORKLOAD_VALID_UNTIL',self.now.isoformat())]:
             with patch.dict(self.w,{column:value}):
                 self.assertTrue(all(r['DECISION']=='HELD' for r in self.capture()))
-        for column,value in [('PLAYER_ID',2),('GAME_DATE',self.day),('ROLE_CONTEXT_VERIFIED',False),
+        for column,value in [('PLAYER_ID',2),('PLAYER_NAME','Other'),('GAME_DATE',self.day),('ROLE_CONTEXT_VERIFIED',False),
                              ('STARTER_STATUS','BENCH'),('FTA',None),('TEAM_ABBREVIATION','LAL')]:
             with patch.dict(self.logs[3],{column:value}):
                 self.assertEqual(self.capture()[0]['DECISION'],'HELD')
         with patch.dict(self.report,players=[dict(team='BOS',player='Star',status='QUESTIONABLE')]):
             self.assertEqual(self.capture()[0]['DECISION'],'HELD')
+        with patch.dict(self.report,official=False):
+            self.assertEqual(self.capture()[0]['DECISION'],'HELD')
+        for field,value in [('RETURNING', True), ('LINEUP_VERIFIED', False), ('TEAMMATE_CONTEXT_VERIFIED', False),
+                            ('LINEUP_VALID_UNTIL', self.now.isoformat()), ('TEAMMATE_UNCERTAIN', True)]:
+            with patch.dict(self.roster[0], {field:value}):
+                self.assertEqual(self.capture()[0]['DECISION'],'HELD')
+        with patch.dict(self.roster[0], MINUTES_RESTRICTED=True):
+            self.assertFalse(self.capture())
         with patch.dict(self.logs[7],GAME_DATE='2026-12-01'):
             self.assertEqual(self.capture()[0]['V7_LOWER_CHECK'],'INCOMPLETE_HISTORY')
         with patch.dict(self.roster[0],STATUS='OUT'):
@@ -125,6 +163,18 @@ class WorkloadStudyTests(unittest.TestCase):
             self.assertEqual(book.worksheet(study.CURRENT).get_all_records()[0]['ODDS'],155)
             self.assertEqual(study.save(book,[]),0)
             self.assertEqual(book.worksheet(study.CURRENT).get_all_records(),[])
+
+    def test_legacy_captures_still_grade_without_pooling_versions(self):
+        current = self.capture()[0]
+        legacy = dict(current, POLICY=study.LEGACY_STUDY, ODDS=-125)
+        legacy['KEY'] = study._key(legacy)
+        self.assertTrue(legacy['KEY'].startswith('v7-workload-shadow-1|'))
+        self.assertNotEqual(current['KEY'],legacy['KEY'])
+        results,summary = study.report([legacy,current],[self.game],[],[],'2026-12-21')
+        self.assertEqual(len(results),2)
+        groups = {r['POLICY']:(r['PICKS'],r['NET_UNITS']) for r in summary
+                  if (r['SCOPE'],r['SIDE'],r['GROUP']) == ('BOARD','UNDER','V7_ONLY')}
+        self.assertEqual(groups,{study.STUDY:(1,1.25),study.LEGACY_STUDY:(1,.8)})
 
     def test_grading_is_paired_price_correct_and_never_assumes_missing_is_loss(self):
         rows=self.capture()

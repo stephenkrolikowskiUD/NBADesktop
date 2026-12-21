@@ -590,7 +590,8 @@ cap can still change the mix when a lower enters or leaves the replay.
   and game date, using existing final boxes or unique played logs. Published
   rows also need a matching verified receipt. Missing or ambiguous results
   stay pending. A DNP requires explicit final evidence.
-- `Workload_V7_Summary`: start with BOARD / UNDER; compare V6, V7, BOTH,
+- `Workload_V7_Summary`: filter POLICY to `v7-workload-shadow-2` and start
+  with BOARD / UNDER; compare V6, V7, BOTH,
   V7_ONLY (would add) and V6_ONLY (would remove). One unit per settled side;
   wins pay at the captured odds, pushes return stake and are excluded from
   hit rate. Pending and DNP rows have no return. Overlapping groups are not
@@ -603,9 +604,21 @@ the two or interpret screen-only rows as publication receipts. The first paired
 decision can precede a later v6 publication. This is not a replacement for the
 live publication ledger or the v6 versus v5 quality study.
 
-V7 tests relaxing only the exact teammate-history veto. Trade holds, stale or
-unverified roles, unresolved injuries, returns, restrictions and other workload
-vetoes remain holds. Require 13 same-team appearances with consistent identity
+The second observation policy evaluates lowers from evidence, not V6's
+CHANGING/UNKNOWN label or reason text. V6_WORKLOAD remains the comparison
+label. A verified absence can differ from the last appearance if enough
+comparable games exist and measured workloads agree. Trade holds (including
+expired trade clearance), missing or stale lineup and injury evidence,
+unresolved availability, rotation arrivals/departures, returns, restrictions
+and role changes still block lowers. Where history permits, V7 records trends
+even on a hold. Blank match counts mean no context comparison was made, not
+zero matches. Only STABLE can pass the V7 lower check.
+
+The original `v7-workload-shadow-1` rows still grade under their original
+keys. Each version freezes its own first price and has its own summary.
+Do not pool the two versions or count a repeated quote twice across versions.
+
+Require 13 same-team appearances with consistent identity
 and verified starter/bench assignment, including the latest eight team games.
 Compare the last three with both the preceding five and preceding ten. Use
 v6 minutes and opportunity bands plus a per-36 opportunity shift of at least

@@ -386,17 +386,21 @@ class EngineTests(unittest.TestCase):
                           ROLE_VERIFIED=True, CONTEXT_VERIFIED=True, SOURCE='fixture', CONFIDENCE='CONFIRMED',
                           OBSERVED_AT=now.isoformat(), ABSENCES='[]', UNCERTAIN=False)
             current = dict(common, ROLE_DATE=day, EVIDENCE_KIND='PREGAME_OBSERVATION',
+                           ABSENCES=today_outs,
                            VALID_UNTIL=(now+timedelta(hours=2)).isoformat(), GAME_START=starts['LAL'])
             recent = sorted(dates,reverse=True)[:4]
             return [current]+[dict(common,ROLE_DATE=d,EVIDENCE_KIND='FINAL_LINEUP',
                                    ABSENCES='[]' if d in recent else '["Other"]') for d in dates], []
-        with patch('nba_roles.fetch_roles',side_effect=roles):
-            book,_ = self.run_engine(ai=True, lower=True)
-        self.assertNotIn('Daily_Picks',book.tabs)
-        self.assertEqual(book.tabs['Quality_Captures'].get_all_records()[0]['GROUP'],'REJECTED')
-        rows = book.tabs['Workload_V7_Captures'].get_all_records()
-        self.assertEqual([(r['SCOPE'],r['lean'],r['DECISION'],r['MATCH_N']) for r in rows],
-                         [('BOARD','UNDER','V7_ONLY',4),('SCREEN','UNDER','V7_ONLY',4)])
+        # Same workload in both contexts. Only the second has a new absence vs last game.
+        for status, today_outs in [('UNKNOWN', '[]'), ('CHANGING', '["Other"]')]:
+            with self.subTest(status=status), patch('nba_roles.fetch_roles',side_effect=roles):
+                book,_ = self.run_engine(ai=True, lower=True)
+                self.assertNotIn('Daily_Picks',book.tabs)
+                self.assertEqual(book.tabs['Quality_Captures'].get_all_records()[0]['GROUP'],'REJECTED')
+                rows = book.tabs['Workload_V7_Captures'].get_all_records()
+                self.assertEqual({r['V6_WORKLOAD'] for r in rows}, {status})
+                self.assertEqual([(r['SCOPE'],r['lean'],r['DECISION'],r['MATCH_N']) for r in rows],
+                                 [('BOARD','UNDER','V7_ONLY',4),('SCREEN','UNDER','V7_ONLY',4)])
 
     def test_failed_game_keeps_successful_props_and_marks_degraded(self):
         book,_=self.run_engine(ai=True,props_failure=True)

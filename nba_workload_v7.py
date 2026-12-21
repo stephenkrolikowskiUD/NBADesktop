@@ -1,5 +1,6 @@
 """Forward-only NBA workload study. No decisions from this module feed live selection."""
 from collections import Counter, defaultdict
+from datetime import date
 from statistics import mean
 
 from nba_minutes_challenger import player_id
@@ -15,8 +16,8 @@ CURRENT = 'Workload_V7_Current'
 CAPTURES = 'Workload_V7_Captures'
 RESULTS = 'Workload_V7_Results'
 SUMMARY = 'Workload_V7_Summary'
-STUDY = 'v7-workload-shadow-1'
-MISMATCH = 'Need eight consecutive games with sourced comparable role and teammate context'
+LEGACY_STUDY = 'v7-workload-shadow-1'
+STUDY = 'v7-workload-shadow-2'
 MEASURES = ('RECENT_MIN', 'EARLIER_MIN', 'RECENT_OPP', 'EARLIER_OPP', 'RECENT_PER36',
             'EARLIER_PER36', 'MIN_SWINGS', 'OPP_SWINGS', 'MATCH_N', 'MATCH_MIN', 'OTHER_MIN',
             'MATCH_OPP', 'OTHER_OPP')
@@ -45,18 +46,15 @@ def _shift(a, b):
             abs(a[2]-b[2]) >= max(2, .25*b[2]))
 
 
-def measure(rows, absent):
-    """Thirteen verified appearances, newest first. Only the last eight use adjusted absences."""
+def _trends(rows):
+    """Measure the player even when today's teammates cannot be resolved."""
     recent, base = _means(rows[:3]), _means(rows[3:])
     window = rows[:8]
-    same = [r for r in window if r['outs'] == absent]
-    other = [r for r in window if r['outs'] != absent]
     mins = sum(abs(r['min']-base[0]) >= max(3, .15*base[0]) for r in window)
     opps = sum(abs(r['opp']-base[1]) >= max(2, .25*base[1]) for r in window)
-    a = _means(same) if same else ('', '', '')
-    b = _means(other) if other else ('', '', '')
-    metrics = dict(zip(MEASURES, (recent[0], base[0], recent[1], base[1], recent[2], base[2],
-                                  mins, opps, len(same), a[0], b[0], a[1], b[1])))
+    metrics = dict(RECENT_MIN=recent[0], EARLIER_MIN=base[0], RECENT_OPP=recent[1],
+                   EARLIER_OPP=base[1], RECENT_PER36=recent[2], EARLIER_PER36=base[2],
+                   MIN_SWINGS=mins, OPP_SWINGS=opps)
     reasons = []
     if _shift(recent, base):
         reasons.append('LONG_SHIFT')
@@ -64,6 +62,20 @@ def measure(rows, absent):
         reasons.append('SHORT_SHIFT')
     if mins > 2 or opps > 2:
         reasons.append('VOLATILE')
+    return reasons, metrics
+
+
+def measure(rows, absent, holds=()):
+    """Thirteen verified appearances, newest first. Never infer a match from unknown outs."""
+    reasons, metrics = _trends(rows)
+    if holds:
+        return '; '.join([*holds, *reasons]), metrics
+    window = rows[:8]
+    same = [r for r in window if r['outs'] == absent]
+    other = [r for r in window if r['outs'] != absent]
+    a = _means(same) if same else ('', '', '')
+    b = _means(other) if other else ('', '', '')
+    metrics.update(MATCH_N=len(same), MATCH_MIN=a[0], OTHER_MIN=b[0], MATCH_OPP=a[1], OTHER_OPP=b[1])
     if len(same) < 3:
         reasons.append('FEW_MATCHES')
     elif len(other) >= 2 and _shift(a, b):
@@ -78,14 +90,15 @@ def measure(rows, absent):
 
 
 def assess(player, workload, logs, profile, report, day, now):
-    """Only the exact-context veto can be relaxed. Never mutate the engine's history."""
-    if trade_held(workload):
+    """Judge raw evidence, not the live classifier's status or explanation."""
+    if (not workload.get('TRADE_STATUS') or trade_held(workload)
+            or (workload['TRADE_STATUS'] == 'CLEARED' and not lower_open(workload, now, day))):
         return 'TRADE_HOLD', {}
-    stable = lower_open(workload, now, day)
-    if not stable and not (workload.get('WORKLOAD_STATUS') == 'UNKNOWN'
-                           and workload.get('WORKLOAD_REASON') == MISMATCH):
-        return 'V6_WORKLOAD_HOLD', {}
     team, role = player['CURRENT_TEAM'], player.get('STARTER_STATUS')
+    if flag(player.get('RETURNING')) or flag(player.get('MINUTES_RESTRICTED')):
+        return 'RETURN_OR_RESTRICTION', {}
+    if not is_actionable_player(player, now) or not injury_expiry(report, team, day, now):
+        return 'AVAILABILITY_UNVERIFIED', {}
     checked = instant(workload.get('WORKLOAD_CHECKED_AT'))
     expiry = instant(workload.get('WORKLOAD_VALID_UNTIL'))
     lineup = instant(player.get('LINEUP_CHECKED_AT'))
@@ -94,35 +107,48 @@ def assess(player, workload, logs, profile, report, day, now):
             and checked and expiry and checked <= now < expiry and (now-checked).total_seconds() < 21600
             and lineup and until and lineup <= now < until and (now-lineup).total_seconds() < 21600
             and player.get('LINEUP_DATE') == day and flag(player.get('LINEUP_VERIFIED'))
-            and player.get('LINEUP_SOURCE') and role in ('STARTER', 'BENCH')
-            and not flag(player.get('RETURNING')) and is_actionable_player(player, now)
-            and injury_expiry(report, team, day, now)):
-        return 'UNVERIFIED', {}
+            and player.get('LINEUP_SOURCE') and role in ('STARTER', 'BENCH')):
+        return 'LINEUP_OR_CLOCK_UNVERIFIED', {}
     games = sorted((r for r in logs if r.get('SEASON') == season_for_date(day)
                     and str(r.get('GAME_DATE', ''))[:10] < day),
                    key=lambda r: str(r['GAME_DATE']), reverse=True)[:13]
     ids = {player_id(r.get('PLAYER_ID')) for r in games}
     dates = [str(r['GAME_DATE'])[:10] for r in games]
-    if (len(set(dates)) != 13 or len(ids) != 1 or '' in ids
-            or dates[:8] != profile.get('window')):
+    if len(set(dates)) != 13 or dates[:8] != profile.get('window'):
         return 'INCOMPLETE_HISTORY', {}
+    try:
+        valid_dates = all(date.fromisoformat(d).isoformat() == d and season_for_date(d) == season_for_date(day)
+                          for d in dates)
+    except ValueError:
+        valid_dates = False
+    if not valid_dates or len(ids) != 1 or '' in ids or any(
+            norm(r.get('PLAYER_NAME')) != norm(player['PLAYER_NAME']) or r.get('TEAM_ABBREVIATION') != team
+            for r in games):
+        return 'IDENTITY_OR_HISTORY_GAP', {}
     history = []
+    holds = []
     for d, r in zip(dates, games):
         minutes, volume = number(r.get('MIN')), _volume(r)
-        if (r.get('TEAM_ABBREVIATION') != team or r.get('STARTER_STATUS') != role
-                or not flag(r.get('ROLE_CONTEXT_VERIFIED')) or not minutes or minutes < 0
-                or volume is None or names(r.get('ROLE_ABSENCES')) is None):
-            return 'ROLE_OR_DATA_GAP', {}
+        if not minutes or minutes < 0 or volume is None:
+            return 'MISSING_WORKLOAD', {}
+        if (not flag(r.get('ROLE_CONTEXT_VERIFIED')) or names(r.get('ROLE_ABSENCES')) is None
+                or r.get('STARTER_STATUS') not in ('STARTER', 'BENCH')):
+            return 'UNVERIFIED_ROLE_HISTORY', {}
+        if r['STARTER_STATUS'] != role and not holds:
+            holds.append('ROLE_CHANGE')
         history.append(dict(date=d, team=team, min=minutes, opp=volume,
                             absences=r['ROLE_ABSENCES'], context_verified=True))
     ctx = dict(verified=True, role=role, team=team)
     reconcile(history, ctx, player, report, profile)
-    if (not ctx['verified'] or ctx['teammate_uncertain'] or ctx.get('rotation_change')
-            or not all(r['context_verified'] for r in history[:8])):
-        return 'UNRESOLVED_CONTEXT', {}
+    if not ctx['verified'] or not all(r['context_verified'] for r in history[:8]):
+        holds.append('UNRESOLVED_CONTEXT')
+    if ctx['teammate_uncertain']:
+        holds.append('TEAMMATE_UNCERTAIN')
+    if ctx.get('rotation_change'):
+        holds.append('ROTATION_CHANGE')
     for r in history:
         r['outs'] = set(names(r['absences']))
-    return measure(history, set(ctx['teammate_absences']))
+    return measure(history, set(ctx['teammate_absences']), holds)
 
 
 def _quote(p):
@@ -131,7 +157,7 @@ def _quote(p):
 
 def _key(row):
     # Do not let a line move or refresh create another trial.
-    return '|'.join([STUDY, row['SCOPE'], str(row['DATE']), str(row['EVENT_ID']),
+    return '|'.join([row['POLICY'], row['SCOPE'], str(row['DATE']), str(row['EVENT_ID']),
                      norm(row['player']), row['prop_type'], row['lean']])
 
 
@@ -257,7 +283,7 @@ def report(captures, logs, boxes, published, today, previous=()):
     saved = {r['KEY']: r for r in previous if r.get('SOURCE') == 'FINAL_BOX'}
     results, seen = [], set()
     for row in captures:
-        if (row['POLICY'] != STUDY or row['MODE'] != 'OBSERVATION_ONLY' or row['KEY'] != _key(row)
+        if (row['POLICY'] not in (STUDY, LEGACY_STUDY) or row['MODE'] != 'OBSERVATION_ONLY' or row['KEY'] != _key(row)
                 or row['KEY'] in seen or not row['RUN_ID'] or not _market_ok(row)
                 or row['SCOPE'] not in ('SCREEN','BOARD') or row['DECISION'] not in ('BOTH','V6_ONLY','V7_ONLY')
                 or not row['team'] or not row['opponent'] or row['team'] == row['opponent']):
@@ -306,6 +332,12 @@ def report(captures, logs, boxes, published, today, previous=()):
 
 
 def summarize(results):
+    # Keep first quotes and returns separate across the two shadow experiments.
+    return [row for policy in (STUDY, LEGACY_STUDY) if any(r['POLICY'] == policy for r in results)
+            for row in _summary([r for r in results if r['POLICY'] == policy], policy)]
+
+
+def _summary(results, policy):
     summary = []
     for scope in ('BOARD', 'SCREEN'):
         for side in ('UNDER', 'OVER', 'ALL'):
@@ -322,6 +354,6 @@ def summarize(results):
                                     PUSHES=counts['PUSH'], PENDING=counts['PENDING'], DNP=counts['DNP'],
                                     HIT_PCT=100*counts['YES']/decided if decided else '',
                                     NET_UNITS=net, ROI_PCT=100*net/settled if settled else '',
-                                    POLICY=STUDY, MODE='OBSERVATION_ONLY',
+                                    POLICY=policy, MODE='OBSERVATION_ONLY',
                                     NOTE='First paired quote. Scopes overlap; do not add. Only BOARD V6 was published.'))
     return summary
