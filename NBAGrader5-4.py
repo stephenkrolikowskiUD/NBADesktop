@@ -951,6 +951,17 @@ except Exception as error:
     runlog.warn(f'Held lowers report failed: {type(error).__name__}')
     print(f'WARNING: observation-only held lowers report failed: {error}')
 
+try:
+    import nba_strategy_daily as strategies
+    daily = strategies.daily_report(df_all.to_dict('records'))
+    if not daily or not pick_perf_safe_upload(sh, strategies.TAB, pd.DataFrame(daily)):
+        raise RuntimeError('No strategy history or failed daily report upload')
+    runlog.record_write(strategies.TAB, len(daily))
+    print(f"First-board strategies: {sum(r['STATUS_3'] == 'SETTLED' for r in daily)} matched days")
+except Exception as error:
+    runlog.warn(f'Strategy report failed: {type(error).__name__}')
+    print(f'WARNING: observation-only daily strategy report failed: {error}')
+
 # Keep the exit handler for earlier crashes only. A failed verification must
 # stop the workflow, not trigger another blind append during shutdown.
 atexit.unregister(runlog.finalize_and_write)

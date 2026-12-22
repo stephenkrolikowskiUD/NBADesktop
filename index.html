@@ -46,6 +46,26 @@ input::placeholder{color:#888}
 .split-row{display:flex;gap:8px}
 .split-card{flex:1;min-width:0;background:#1a1a1a;border-radius:10px;padding:12px}
 .analysis-note{font-size:11px;line-height:1.5;color:#9ca3af;margin:8px 0}
+.strategy{--gain:#4ade80;--loss:#fb8080;--quiet:#acb5c3;--rule:#ffffff21;margin:16px;padding:clamp(12px,2vw,20px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+body.light-theme .strategy{--gain:#087342;--loss:#b42318;--quiet:#516174;--rule:#14223822}
+.strategy header,.strategy-tools,.strategy-value{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.strategy-tools select{font-size:12px;width:auto;max-width:100%;padding:7px}
+.strategy small,.strategy p{display:block;color:var(--quiet);font-size:12px;line-height:1.5}
+.strategy p{margin:10px 0}
+.strategy-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0}
+.strategy-grid article{padding:12px;border:1px solid var(--rule);border-radius:8px;min-width:0;font-size:13px}
+.strategy-value{margin:6px 0;gap:3px}.strategy-value strong{font-size:clamp(17px,2vw,24px)}
+.strategy .gain{color:var(--gain)}.strategy .loss{color:var(--loss)}
+.strategy svg{display:block;width:100%;height:42px;margin:9px 0}
+.strategy summary{cursor:pointer;font-weight:650;padding:12px 0;font-size:14px}
+.strategy details{border-top:1px solid var(--rule)}
+.strategy table{min-width:0;font-size:12px}.strategy thead{position:static}
+.strategy :is(th,td){padding:8px 3px;border-color:var(--rule);text-align:right}
+.strategy :is(th,td):first-child{text-align:left}
+.strategy .strategy-date button{font:inherit;color:inherit;text-decoration:underline dotted;background:none;border:0;padding:6px 0;cursor:pointer}
+.strategy .strategy-legs td{white-space:normal;line-height:1.65}
+@media(max-width:840px){.strategy-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.strategy{margin:12px 8px}.strategy-grid{gap:6px}.strategy-grid article{padding:9px}.strategy table{font-size:11px}.strategy :is(th,td){white-space:normal}}
 .slate-banner{border-bottom:1px solid #333;background:#1a1a1a;color:#cbd5e1;font-size:12px;padding:8px 16px;line-height:1.5}
 .slate-banner summary{cursor:pointer;overflow-wrap:anywhere}
 .slate-banner p{margin-top:8px;max-width:900px}
@@ -662,6 +682,7 @@ async function readSheet(n,probe=false,attempt=0){
   }
 }
 async function fetchSheet(n){
+  if(n==="Strategy_Daily"&&!(await readSheet(n,true)).fields.includes("STRATEGY_POLICY"))return [];
   // Google returns the first worksheet for unknown tab names. Probe optional
   // performance schemas without downloading the full fallback history sheet.
   if(n.startsWith("Pick_Performance_")){
@@ -1447,12 +1468,102 @@ function renderSelectionAnalysis(rows,totals,window,today){
   html+=table(['Game date','Player','Market','Side','Line','Entry odds','Book','Actual','Result','Published at','Model'],[...selected].sort((a,b)=>b.GAME_DATE.localeCompare(a.GAME_DATE)).map(r=>[r.GAME_DATE,r.PLAYER,r.MARKET,r.SIDE,r.LINE,r.ODDS,r.BOOK,r.ACTUAL,r.RESULT||'PENDING',r.PUBLISHED_AT,r.MODEL_VERSION||'Unrecorded']));
   return html+'</details></section>';
 }
+function strategyWindow(rows,window,today){
+  const days={last_7d:7,last_30d:30,last_90d:90}[window];
+  const cutoff=new Date(today+'T12:00:00Z');
+  if(days)cutoff.setUTCDate(cutoff.getUTCDate()-days+1);
+  const lower=days?cutoff.toISOString().slice(0,10):'';
+  const seen=new Set(),result=[];
+  for(const r of rows){
+    if(r.STRATEGY_POLICY!=='nba-first-board-budget-v1'||r.MODE!=='OBSERVATION_ONLY')continue;
+    const date=r.GAME_DATE;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||seen.has(date))return null;
+    seen.add(date);
+    if(date<lower||date>today)continue;
+    let legs;
+    try{legs=JSON.parse(r.LEGS)}catch{return null}
+    if(!Array.isArray(legs)||!['SETTLED','PENDING','SHORT','INVALID'].includes(r.STATUS_3))return null;
+    if(r.STATUS_3==='SETTLED'){
+      const fields=['PARLAY_2','SINGLES_2','PARLAY_3','SINGLES_3'];
+      if(fields.some(k=>!String(r[k]??'').trim()||!Number.isFinite(Number(r[k]))||Number(r[k])< -1))return null;
+      if(legs.length<3||!legs.slice(0,3).every(strategyLegSettled))return null;
+    }
+    result.push({...r,legs});
+  }
+  return seen.size?result.sort((a,b)=>a.GAME_DATE.localeCompare(b.GAME_DATE)):null;
+}
+function strategyLegSettled(leg){
+  return leg&&['YES','NO','PUSH','DNP'].includes(leg.result)&&Number.isFinite(leg.net);
+}
+function renderStrategyTracker(rows,window,today){
+  const data=strategyWindow(rows,window,today);
+  const open='<section class="card strategy"><div class="card-title">FIRST BOARD · OBSERVATION ONLY</div>';
+  if(!data)return open+'<h2>Daily strategies</h2><p role="status">Waiting for a valid Strategy_Daily report from the NBA grader.</p></section>';
+  const strict=st.strategySeparate===true;
+  const budget=[1,10,25,100].includes(st.strategyBudget)?st.strategyBudget:100;
+  const matched=data.filter(r=>r.STATUS_3==='SETTLED');
+  const days=matched.filter(r=>!strict||r.PRICING==='SEPARATE');
+  const count=status=>data.filter(r=>r.STATUS_3===status).length;
+  const specs=[['PARLAY_2','Top 2 parlay'],['SINGLES_2','Top 2 singles'],['PARLAY_3','Top 3 parlay'],['SINGLES_3','Top 3 singles']];
+  const signed=(v,prefix='',digits=2)=>(v>0?'+':v<0?'-':'')+prefix+Math.abs(v).toFixed(digits);
+  const cash=v=>signed(v*budget,'$');
+  const color=v=>v>0?'gain':v<0?'loss':'';
+  const cell=v=>`<td class="${color(v)}">${cash(v)}</td>`;
+  const controls=`<div class="strategy-tools"><select aria-label="Strategy pricing" onchange="st.strategySeparate=this.value==='separate';render()">
+    <option value="all">All matched days</option><option value="separate" ${strict?'selected':''}>One book, separate games</option></select>
+    <select aria-label="Budget per day" onchange="st.strategyBudget=Number(this.value);render()">${[1,10,25,100].map(n=>`<option value="${n}" ${n===budget?'selected':''}>$${n} / day</option>`).join('')}</select></div>`;
+  let html=open+`<header><h2>Daily strategies</h2>${controls}</header>
+    <p>${days.length} matched ${days.length===1?'day':'days'} · ${count('PENDING')} pending · ${count('SHORT')} short · ${count('INVALID')} invalid
+    ${strict?' · '+(matched.length-days.length)+' filtered':''} · ${days.filter(r=>r.EVIDENCE==='RECONSTRUCTED').length} reconstructed</p>`;
+  if(!days.length)return html+'<p>No settled three-pick boards match this view.</p></section>';
+  const cards=specs.map(([key,title])=>{
+    let net=0,peak=0,drop=0,up=0,down=0;
+    const curve=[0];
+    for(const row of days){
+      const v=Number(row[key]);net+=v;curve.push(net);
+      peak=Math.max(net,peak);drop=Math.max(drop,peak-net);
+      if(v>0)up++;else if(v<0)down++;
+    }
+    const low=Math.min(...curve),span=(peak-low)||1;
+    const y=v=>39-36*(v-low)/span;
+    const points=curve.map((v,i)=>[i*180/days.length,y(v)].join(',')).join(' ');
+    return `<article><b>${title}</b><div class="strategy-value ${color(net)}"><strong>${cash(net)}</strong>${signed(net*100/days.length,'',1)}%</div>
+      <svg role="img" aria-label="Cumulative net for ${title}" viewBox="0 0 180 42" preserveAspectRatio="none">
+      <path d="M0 ${y(0)}H180" stroke="var(--quiet)" stroke-dasharray="3 3" opacity=".5"/>
+      <polyline class="${color(net)}" points="${points}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+      <small>${up} up · ${down} down · ${days.length-up-down} flat</small><small>Max drop $${(drop*budget).toFixed(2)}</small></article>`;
+  });
+  html+='<div class="strategy-grid">'+cards.join('')+'</div>';
+  html+=`<p>Last matched board: ${days[days.length-1].GAME_DATE}. Same daily budget, split evenly for singles. Net and return include refunded stakes. DNPs and pushes drop out of parlays. Parlay prices are estimated by multiplying individual prices, not captured ticket odds.
+    ${days.filter(r=>r.PRICING!=='SEPARATE').length} days include same-game or mixed-book picks.</p>`;
+  const history=[...days].reverse().map(r=>{
+    const legs=r.legs.slice(0,3).map((l,i)=>esc('#'+(i+1)+' '+l.player+' · '+l.market+' '+l.side+' '+l.line+' · '+l.book+' '+signed(l.odds,'',0)+' · '+l.result));
+    return `<tr class="strategy-date"><td><button type="button" aria-expanded="false" onclick="const detail=this.closest('tr').nextElementSibling;detail.hidden=!detail.hidden;this.setAttribute('aria-expanded',String(!detail.hidden))">${r.GAME_DATE}</button></td>
+      ${specs.map(([k])=>cell(Number(r[k]))).join('')}</tr>
+      <tr class="strategy-legs" hidden><td colspan="5">${legs.join('<br>')}<small>${esc(r.PRICING)} · ${esc(r.EVIDENCE)}</small></td></tr>`;
+  }).join('');
+  html+=`<details><summary>Daily results · ${days.length} dates</summary><small>Select a date to inspect the three legs.</small>
+    <table><thead><tr><th>Date</th>${specs.map(([,label])=>'<th>'+label+'</th>').join('')}</tr></thead><tbody>${history}</tbody></table></details>`;
+  const complete=days.filter(r=>r.legs.length===7&&r.legs.every(strategyLegSettled));
+  const ranks=[['Top 2',0,2],['Ranks 3-7',2,7],...Array.from({length:7},(_,i)=>['#'+(i+1),i,i+1])];
+  const byRank=([label,from,to])=>{
+    const legs=complete.flatMap(r=>r.legs.slice(from,to));
+    const wins=legs.filter(l=>l.result==='YES').length,losses=legs.filter(l=>l.result==='NO').length;
+    const net=legs.reduce((sum,l)=>sum+l.net,0)/(to-from);
+    return `<tr><td>${label}</td><td>${wins}-${losses}</td><td>${wins+losses?(100*wins/(wins+losses)).toFixed(1)+'%':'N/A'}</td>
+      ${cell(net)}<td>${signed(net*100/complete.length,'',1)}%</td></tr>`;
+  };
+  return html+`<details><summary>Ranks 1-7 · ${complete.length} complete ${complete.length===1?'board':'boards'}</summary>
+    <p>Only matched days with seven graded ranks. Each row splits the daily budget across its own singles. W-L excludes voids and pushes. The pricing filter applies to the first three picks.</p>
+    ${complete.length?'<table><thead><tr><th>Rank</th><th>W-L</th><th>Hit rate</th><th>Net</th><th>Return</th></tr></thead><tbody>'+ranks.map(byRank).join('')+'</tbody></table>':''}</details></section>`;
+}
 function renderStatsView(){
   const w=st.statsTimeWindow||'last_30d';
   let report=renderComparisonReport(st.comparisonPerformance||[],w,'NBA','RESEARCH_FEED');
   report=report.replace('<p>One pregame selection','<details><summary>How results are counted</summary><p>One pregame selection').replace('not a shared season across sports.</p>','not a shared season across sports.</p></details>');
   report=report.replace('<h3>Publication evidence</h3>','<details><summary>Publication evidence</summary>').replace('Same-game selections can be correlated.</p>','Same-game selections can be correlated.</p></details>');
-  return renderTimeWindowSelector(w)+report+renderSelectionAnalysis(st.comparisonSelections||[],st.comparisonPerformance||[],w,easternTodayISO());
+  const today=easternTodayISO();
+  return renderTimeWindowSelector(w)+report+renderStrategyTracker(st.strategyDaily||[],w,today)+renderSelectionAnalysis(st.comparisonSelections||[],st.comparisonPerformance||[],w,today);
 }
 function renderStatsViewLegacy(){const w=st.statsTimeWindow||'last_30d';const rows=typeof getMemo==='function'?getMemo('statsRows:'+w,()=>st.pickPerformance||[]):(st.pickPerformance||[]);let html=renderTimeWindowSelector(w)+`<div class="card" style="margin:12px 16px">${esc(seasonForDate(easternTodayISO()))} research tracking · verified market provenance only. AI tiers are unvalidated; these results do not affect entry weights.</div>`;if(!rows.length)return html+`<div class="empty" style="padding:40px 20px;text-align:center">📊 New-season tracking is awaiting eligible settled picks. Previous-season results are excluded.</div>`;if(!statsRowsForWindow(rows,w).length)return html+`<div class="empty" style="padding:40px 20px;text-align:center">No Pick Performance rows for ${statsWindowLabel(w)}.</div>`;const updated=rows.map(r=>statField(r,'LAST_UPDATED')).filter(Boolean).sort().pop()||'';html+=renderDriftAlerts(rows);html+=renderOverallCard(rows,w);html+=renderTierBreakdown(rows,w);html+=renderLeanBreakdown(rows,w);html+=renderCLVSummary(rows,w);html+=renderPropTypeList(rows,w,'best');html+=renderPropTypeList(rows,w,'worst');html+=`<div class="timestamp">Data through ${esc(updated||'latest grader run')} · Updated daily after grader run</div>`;return html}
 
@@ -1774,8 +1885,10 @@ function loadAllData(){
   st.loading=true;st.error=null;cache.player=null;cache.sortedLogs=null;resetDerived();render();
   return fetchSheet("NBA_Status").then(status=>Promise.all([fetchSheet("Tonights_Opponent").catch(()=>null),fetchSheet("Dashboard_Player_Stats").catch(()=>null),fetchSheet("DK_Player_Props").catch(()=>[]),fetchSheet("Home_Away_Splits").catch(()=>[]),fetchSheet("Daily_Picks").catch(()=>[]),fetchSheet("Teammate_Correlations").catch(()=>[]),fetchSheet(performanceTabName()).catch(()=>[]),fetchSheet(performanceTabName()+"_Snapshots").catch(()=>[])]).then(([tonight,stats,props,splits,picks,correlations,performance,snapshots])=>[tonight,stats,props,splits,picks,correlations,status,performance,snapshots]))
   .then(async ([tonight,stats,props,splits,picks,correlations,status,pickPerformance,pickPerformanceSnaps])=>{
+    const strategyRequest=fetchSheet("Strategy_Daily").catch(()=>[]);
     st.comparisonPerformance=normalizeKeys(cleanRows(await fetchSheet("Comparison_Performance").catch(()=>[])));
     st.comparisonSelections=normalizeKeys(cleanRows(await fetchSheet("Comparison_Selections").catch(()=>[])));
+    st.strategyDaily=normalizeKeys(cleanRows(await strategyRequest));
     const after=await fetchSheet("NBA_Status");
     const run=status?.[0]?.RUN_ID;
     st.feedStatus=evaluateFeed(normalizeKeys(cleanRows(status)));

@@ -572,6 +572,25 @@ pushes. Hit percentage excludes pushes. DNPs and pending rows count toward
 neither return nor hit rate. Compare over multiple slates before interpreting
 differences. None of these study rows feed back into rankings.
 
+### Daily strategies (observation only)
+
+Run the grader, not the engine, to populate `Strategy_Daily` from annotated
+`Daily_Picks`. Stats > Daily strategies uses the Stats date window. The first
+timestamped board governs each Eastern game date. Never replace a short board,
+missing grade, late quote or duplicate rank with a later refresh. Historical
+spring records without any priced publication are outside the study.
+
+One row per date stores ranks 1-7 in `LEGS`, original odds and grade, pricing
+and publication flags, and four net returns per unit of daily budget.
+`STATUS_2` can settle separately; the four-way display uses only `STATUS_3`
+settled dates. The same budget goes on a single parlay or is divided equally
+among singles. DNP/push shares return their stake. Parlay prices are modeled
+products, not ticket quotes. The separate-games filter tests all three original
+legs before voids. Select a date to inspect its legs. Rank rows compare singles
+on the subset with all seven ranks settled. Daily return uses budget, including
+refunded amounts; maximum drop is measured from the prior cumulative peak.
+The report is rebuilt for grade corrections and never read by the engine.
+
 ### Held lowers (observation only)
 
 The grader follows the 15 unresolved SCREEN unders from the Dec 22, 2026
