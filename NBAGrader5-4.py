@@ -583,11 +583,14 @@ else:
 # --- 4. FETCH VERIFIED FINAL BOX SCORES ---
 print("\nFetching complete final box scores by pick date...")
 box_lookup = {}
+study_boxes = {}
 box_date_set = set()
 for date_to_grade in dates_to_grade:
+    study_boxes[date_to_grade] = []
     try:
         issues = []
         final_rows = nba_sources.final_boxes(date_to_grade, on_error=issues.append)
+        study_boxes[date_to_grade] = final_rows
         for issue in issues:
             runlog.warn(f"Incomplete final box {date_to_grade} event {issue.get('event', '')}: {issue.get('reason', '')}")
         for final_row in final_rows:
@@ -932,6 +935,21 @@ except gspread.exceptions.WorksheetNotFound:
 except Exception as error:
     runlog.warn(f'V8 observation report failed: {type(error).__name__}')
     print(f'WARNING: observation-only V8 report failed: {error}')
+
+try:
+    import nba_held_lowers as held
+    study = held.run(sh, player_logs or [], study_boxes, today_str, nba_sources.final_boxes, runlog.warn)
+    for tab, rows in study.items():
+        if not pick_perf_safe_upload(sh, tab, pd.DataFrame(rows)):
+            raise RuntimeError('Could not publish ' + tab)
+        runlog.record_write(tab, len(rows))
+    if study:
+        total = study[held.SUMMARY][0]
+        print(f"Held lowers (observation only): {total['SETTLED']} settled, "
+              f"{total['DNP']} DNP, {total['PENDING']} pending")
+except Exception as error:
+    runlog.warn(f'Held lowers report failed: {type(error).__name__}')
+    print(f'WARNING: observation-only held lowers report failed: {error}')
 
 # Keep the exit handler for earlier crashes only. A failed verification must
 # stop the workflow, not trigger another blind append during shutdown.

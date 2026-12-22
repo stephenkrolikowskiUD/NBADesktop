@@ -572,6 +572,26 @@ pushes. Hit percentage excludes pushes. DNPs and pending rows count toward
 neither return nor hit rate. Compare over multiple slates before interpreting
 differences. None of these study rows feed back into rankings.
 
+### Held lowers (observation only)
+
+The grader follows the 15 unresolved SCREEN unders from the Dec 22, 2026
+4:04 PM ET lineup recovery run. The source is the original `Lineup_Recovery`
+history, not the moving V8 screen. Later runs cannot add or reprice these trials.
+Missing or altered quotes stop this report without changing the live board.
+
+- `Held_Lowers_Results`: one row per original quote. A unique final box matching
+  date, team, opponent and player supplies actual minutes and the prop result.
+  After the slate date the grader retries missing boxes even without live picks.
+  Missing or ambiguous results remain pending. Only explicit final DNPs count as DNP.
+- `Held_Lowers_Summary`: overall results plus one row per player. Minutes change
+  is actual minutes minus the prior five same-team appearances this season, blank
+  when unavailable. The baseline is descriptive, not a pregame forecast.
+  One hypothetical unit per settled lower at captured American odds; pushes
+  refund the stake. DNP and pending rows do not count toward return.
+  `HOLD_DELTA_UNITS` is zero minus the hypothetical net: positive means holding
+  avoided losses, negative means it missed gains. These are five correlated
+  player outcomes across two games, not 15 independent workload tests.
+
 ### Lineup recovery (observation only)
 
 After saving V8, the engine replays missing lineup checks at the same captured quotes.
