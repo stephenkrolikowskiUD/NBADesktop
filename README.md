@@ -572,6 +572,27 @@ pushes. Hit percentage excludes pushes. DNPs and pending rows count toward
 neither return nor hit rate. Compare over multiple slates before interpreting
 differences. None of these study rows feed back into rankings.
 
+### Lineup recovery (observation only)
+
+After saving V8, the engine replays missing lineup checks at the same captured quotes.
+It can keep a clean current five when malformed rows are clearly unrelated active
+bench slots. Otherwise it checks a single earlier same-game projection less than
+90 minutes old. Projected starters need two starts in their last three verified
+games. Bench inference still requires a trusted five and eight consistent bench
+appearances. Conflicting newer evidence blocks the fallback.
+
+- `Lineup_Recovery_Summary` counts V6-selected SCREEN overs missing lineup/clock
+  evidence, the same definition as the original 41 checks. Each run has its own
+  denominator. `RECOVERED` counts roles by source (`CLEAN_CURRENT`, `EARLIER_FIVE`,
+  `EARLIER_BENCH`); `PASSED_V8` counts those that also clear every other V8 gate.
+  Check `STILL_MISSING` and `TEAM_DIAGNOSTICS` for unresolved cases.
+- `Lineup_Recovery` records missing checks across sides and scopes when present.
+  Filter by `RUN_ID` and `TARGET_OVER` to match the summary. Compare `BASE_CHECK`
+  with `REPLAY_CHECK` and inspect the role, source, expiry and diagnostics.
+
+These are engine observations, not a grader backfill. Refreshes can repeat markets;
+do not sum them as distinct picks. Nothing writes back to role history, V8 or live picks.
+
 ### V8 prop workload study (observation only)
 
 Run the normal **NBA Engine** and then **NBA Grader**. No extra secrets,

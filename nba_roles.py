@@ -69,7 +69,7 @@ def parse_lineups(payload, day, now, starts, historical=False, warnings=None):
     return output
 
 
-def fetch_roles(day, now, starts, history_dates=(), get=None):
+def fetch_roles(day, now, starts, history_dates=(), get=None, *, snapshot=None):
     """Bounded requests; failures stay unknown. No credentials or paid feed."""
     get = get or requests.get
     records, errors = [], []
@@ -78,7 +78,10 @@ def fetch_roles(day, now, starts, history_dates=(), get=None):
         try:
             response = get(BASE+date.replace('-', '')+'.json', timeout=12)
             response.raise_for_status()
-            records.extend(parse_lineups(response.json(), date, now, starts if not historical else {}, historical,
+            payload = response.json()
+            if not historical and snapshot is not None:
+                snapshot['payload'] = payload
+            records.extend(parse_lineups(payload, date, now, starts if not historical else {}, historical,
                                          warnings=errors))
         except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
             errors.append(date + ': ' + exc.__class__.__name__)

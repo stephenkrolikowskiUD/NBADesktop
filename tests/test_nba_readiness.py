@@ -350,6 +350,19 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn(v8.CAPTURES, failed.tabs)
         self.assertEqual(len(failed.tabs['Quality_Captures'].get_all_records()),2)
 
+    def test_lineup_replay_storage_failures_are_isolated_from_live_and_v8(self):
+        import nba_lineup_recovery as recovery
+        book,_ = self.run_engine(ai=True)
+        self.assertEqual(book.tabs[recovery.SUMMARY].get_all_records()[0]['MODE'],'OBSERVATION_ONLY')
+        with patch.object(recovery,'save',side_effect=RuntimeError('unavailable')):
+            failed,_ = self.run_engine(ai=True)
+        for tab in ['Daily_Picks','Workload_V8_Current','Workload_V8_Captures']:
+            def picks(b):
+                return [[r.get(k) for k in ('player','lean','line','ODDS','rank','DECISION','V8_CHECK')]
+                        for r in b.tabs[tab].get_all_records()]
+            self.assertEqual(picks(book),picks(failed))
+        self.assertNotIn(recovery.SUMMARY, failed.tabs)
+
     def test_established_player_is_only_published_by_v6(self):
         book,_ = self.run_engine(ai=True, traded=True, established=True)
         row = book.tabs['Prop_EV'].get_all_records()[0]
@@ -375,7 +388,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(book.tabs['Daily_Picks'].get_all_records()[0]['MODEL_GAMES'], 8)
 
     def test_lower_needs_stable_role_to_reach_verified_board(self):
-        def roles(day, now, starts, dates):
+        def roles(day, now, starts, dates, *, snapshot):
             row = dict(PLAYER_NAME='Example Player', PLAYER_ID=1, TEAM='LAL', ROLE='BENCH',
                        ROLE_VERIFIED=True, CONTEXT_VERIFIED=True, SOURCE='fixture', CONFIDENCE='CONFIRMED',
                        OBSERVED_AT=now.isoformat(), ABSENCES='[]', UNCERTAIN=False)
@@ -395,7 +408,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([(r['GROUP'],r['REASON']) for r in rows], [('REJECTED','WORKLOAD')])
 
     def test_v7_only_lower_never_publishes(self):
-        def roles(day, now, starts, dates):
+        def roles(day, now, starts, dates, *, snapshot):
             common = dict(PLAYER_NAME='Example Player', PLAYER_ID=1, TEAM='LAL', ROLE='STARTER',
                           ROLE_VERIFIED=True, CONTEXT_VERIFIED=True, SOURCE='fixture', CONFIDENCE='CONFIRMED',
                           OBSERVED_AT=now.isoformat(), ABSENCES='[]', UNCERTAIN=False)

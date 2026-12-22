@@ -1158,7 +1158,9 @@ known_role_dates = {str(r.get('ROLE_DATE')) for r in (saved_roles or [])
                     if r.get('EVIDENCE_KIND') == 'FINAL_LINEUP'}
 role_dates = sorted({str(d)[:10] for d in df_logs['GAME_DATE']
                      if str(d)[:10] not in known_role_dates and str(d)[:10] < today_str}, reverse=True)[:30]
-fetched_roles, role_errors = nba_roles.fetch_roles(today_str, role_now, start_by_team, role_dates)
+lineup_snapshot = {}
+fetched_roles, role_errors = nba_roles.fetch_roles(today_str, role_now, start_by_team, role_dates,
+                                                  snapshot=lineup_snapshot)
 retained_roles = retain(saved_roles or [], fetched_roles, role_now)
 role_roster, _ = attach(df_tonight_sheet.to_dict('records'), [], fetched_roles, today_str, 'NBA')
 _, role_logs = attach([], df_logs.to_dict('records'), retained_roles, today_str, 'NBA')
@@ -2665,6 +2667,7 @@ except Exception as error:
     print(f'WARNING: observation-only V7 study not saved: {error}')
 
 # Reuse the pregame snapshot, not a fresh odds pull or a previous sheet run.
+v8_rows = None
 try:
     import nba_workload_v8 as v8
     if v7_rows is None:
@@ -2681,6 +2684,23 @@ try:
 except Exception as error:
     runlog.warn(f'V8 observation failed: {type(error).__name__}')
     print(f'WARNING: observation-only V8 study not saved: {error}')
+
+# Independent recovery replay: never replace live roles, role history or V8 captures.
+try:
+    import nba_lineup_recovery as recovery
+    if v8_rows is None:
+        raise RuntimeError('Missing V8 comparison snapshot')
+    checks, totals = recovery.study(
+        today_str, RUN_ID, role_now, start_by_team, lineup_snapshot.get('payload'),
+        role_roster, fetched_roles, retained_roles, rotation_logs, injury_report,
+        v7_rows, v8_rows, workload_evidence, workload_logs, normalizePlayerName)
+    for tab, count in recovery.save(sh, checks, totals).items():
+        runlog.record_write(tab, count)
+    print('Lineup recovery (observation only):', totals['RECOVERED'], 'of', totals['MISSING'],
+          'V6 screen overs recovered;', totals['PASSED_V8'], 'passed replay checks')
+except Exception as error:
+    runlog.warn(f'Lineup observation failed: {type(error).__name__}')
+    print(f'WARNING: observation-only lineup study not saved: {error}')
 
 print("\n" + "=" * 60)
 print("🏀 NBA ENGINE v8.5 — RUN COMPLETE")
