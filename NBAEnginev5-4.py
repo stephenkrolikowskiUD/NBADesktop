@@ -2615,6 +2615,17 @@ if not df_picks.empty:
         publish_status('FAILED')
         raise
 
+try:
+    import nba_morning_lock as morning_lock
+    added = morning_lock.save(sh, today_str, RUN_ID, datetime.now(pytz.UTC),
+                              list(start_by_team.values()), df_picks.to_dict('records'),
+                              df_tonight_sheet.to_dict('records'), df_all_books.to_dict('records'))
+    runlog.record_write(morning_lock.CAPTURES, added)
+    print(f'Morning Lock (observation only): {added} new board snapshots')
+except Exception as error:
+    runlog.warn(f'Morning Lock capture failed: {type(error).__name__}')
+    print(f'WARNING: Morning Lock not saved: {error}')
+
 if quality_pool is not None:
     try:
         import nba_quality_study as quality

@@ -24,3 +24,23 @@ assert.match(render([row,{...row,GAME_DATE:'2026-12-17',PRICING:'SAME_GAME'}]),/
 assert.match(render([{...row,PRICING:'MIXED_BOOKS'}]),/No settled/);
 assert.match(source,/fetchSheet\("Strategy_Daily"\)/);
 assert.match(source,/renderStrategyTracker\(st.strategyDaily/);
+const lockRow={GAME_DATE:'2026-12-21',LOCK_POLICY:'nba-morning-lock-v1',MODE:'OBSERVATION_ONLY',
+  STAGE:'LAST',GROUP:'RAW',GUARD_REASON:'<script>',MORNING_AT:'2026-12-21T10:07:00-05:00'};
+for(const k of ['LOCK','REFRESH','GUARD']){
+  const win=k!=='REFRESH';
+  Object.assign(lockRow,{[k+'_STATUS']:'SETTLED',[k+'_LEGS']:JSON.stringify(legs.slice(win?0:2,win?2:4)),
+    [k+'_SINGLES']:win?1:-1,[k+'_PARLAY']:win?3:-1,[k+'_PRICING']:'SEPARATE'});
+}
+const lock=rows=>ctx.renderMorningLock(rows,'last_7d','2026-12-21');
+const h=lock([lockRow,{...lockRow,STAGE:'INTERIM'},{...lockRow,GAME_DATE:'2026-12-01'}]);
+assert.match(h,/-\$50.00 refresh vs. lock/);
+assert.match(h,/1 matched day of 1/);
+assert.ok(!h.includes('<script>'));
+assert.match(lock([lockRow,lockRow]),/Waiting/);
+for(const invalid of [{LOCK_SINGLES:''},{LOCK_LEGS:'[]'},{REFRESH_STATUS:'PENDING'},{STAGE:'CAPTURE_GAP'}])
+  assert.match(lock([{...lockRow,...invalid}]),/No matched/);
+ctx.st.lockSlips=true;
+ctx.st.lockGuarded=true;
+assert.match(lock([lockRow]),/Waiting/);
+assert.match(lock([{...lockRow,GROUP:'SLIPS',GUARD_STATUS:'SHORT'}]),/No matched/);
+assert.match(lock([{...lockRow,GROUP:'SLIPS',LOCK_PRICING:'SAME_GAME'}]),/0 matched days with separate games/);

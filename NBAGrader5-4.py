@@ -979,6 +979,18 @@ except Exception as error:
     runlog.warn(f'Strategy report failed: {type(error).__name__}')
     print(f'WARNING: observation-only daily strategy report failed: {error}')
 
+try:
+    import nba_morning_lock as morning_lock
+    comparisons = morning_lock.report(morning_lock.read(sh), df_all.to_dict('records'))
+    if comparisons:
+        if not pick_perf_safe_upload(sh, morning_lock.DAILY, pd.DataFrame(comparisons)):
+            raise RuntimeError('Morning Lock report upload failed')
+        runlog.record_write(morning_lock.DAILY, len(comparisons))
+    print(f'Morning Lock (observation only): {len(comparisons)} comparison rows')
+except Exception as error:
+    runlog.warn(f'Morning Lock report failed: {type(error).__name__}')
+    print(f'WARNING: Morning Lock report failed: {error}')
+
 # Keep the exit handler for earlier crashes only. A failed verification must
 # stop the workflow, not trigger another blind append during shutdown.
 atexit.unregister(runlog.finalize_and_write)

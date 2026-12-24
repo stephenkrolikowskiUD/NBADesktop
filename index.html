@@ -682,6 +682,7 @@ async function readSheet(n,probe=false,attempt=0){
   }
 }
 async function fetchSheet(n){
+  if(n==="Morning_Lock_Daily"&&!(await readSheet(n,true)).fields.includes("LOCK_POLICY"))return [];
   if(n==="Strategy_Daily"&&!(await readSheet(n,true)).fields.includes("STRATEGY_POLICY"))return [];
   // Google returns the first worksheet for unknown tab names. Probe optional
   // performance schemas without downloading the full fallback history sheet.
@@ -1557,13 +1558,74 @@ function renderStrategyTracker(rows,window,today){
     <p>Only matched days with seven graded ranks. Each row splits the daily budget across its own singles. W-L excludes voids and pushes. The pricing filter applies to the first three picks.</p>
     ${complete.length?'<table><thead><tr><th>Rank</th><th>W-L</th><th>Hit rate</th><th>Net</th><th>Return</th></tr></thead><tbody>'+ranks.map(byRank).join('')+'</tbody></table>':''}</details></section>`;
 }
+function renderMorningLock(rows,window,today){
+  const group=st.lockSlips?'SLIPS':'RAW',guarded=st.lockGuarded===true;
+  const labels={LOCK:'10 AM lock',REFRESH:'Last refresh',GUARD:'Guarded lock'};
+  const keys=guarded?['LOCK','REFRESH','GUARD']:['LOCK','REFRESH'];
+  const n={last_7d:7,last_30d:30,last_90d:90}[window];
+  const cutoff=new Date(today+'T12:00:00Z');
+  if(n)cutoff.setUTCDate(cutoff.getUTCDate()-n+1);
+  const lower=n?cutoff.toISOString().slice(0,10):'';
+  const days=rows.filter(r=>r.LOCK_POLICY==='nba-morning-lock-v1'&&r.MODE==='OBSERVATION_ONLY'
+    &&r.GROUP===group&&r.STAGE!=='INTERIM'&&/^\d{4}-\d{2}-\d{2}$/.test(r.GAME_DATE)
+    &&r.GAME_DATE>=lower&&r.GAME_DATE<=today).sort((a,b)=>b.GAME_DATE.localeCompare(a.GAME_DATE));
+  let html=`<section class="card strategy"><div class="card-title">MORNING LOCK · OBSERVATION ONLY</div>
+    <header><h2>Does the refresh help?</h2><div class="strategy-tools">
+    <select aria-label="Morning Lock picks" onchange="st.lockSlips=this.value==='SLIPS';render()">
+    <option value="RAW">Ranked Top 2</option><option value="SLIPS" ${st.lockSlips?'selected':''}>Slips eligible</option></select>
+    <label><input type="checkbox" ${guarded?'checked':''} onchange="st.lockGuarded=this.checked;render()"> Include guarded</label></div></header>`;
+  if(!days.length||new Set(days.map(r=>r.GAME_DATE)).size!==days.length)
+    return html+'<p>Waiting for a valid Morning Lock report in this window.</p></section>';
+  const legs=(r,k)=>{try{const a=JSON.parse(r[k+'_LEGS']);return Array.isArray(a)?a:[]}catch{return []}};
+  const settled=(r,k)=>{
+    const pair=legs(r,k);
+    if(r[k+'_STATUS']!=='SETTLED'||pair.length!==2||!pair.every(strategyLegSettled))return false;
+    const [a,b]=pair.map(l=>l.net);
+    return [['SINGLES',(a+b)/2],['PARLAY',(1+a)*(1+b)-1]].every(([metric,expected])=>{
+      const v=r[k+'_'+metric];
+      return String(v??'').trim()!==''&&Math.abs(Number(v)-expected)<1e-6;
+    });
+  };
+  const paired=days.filter(r=>r.STAGE==='LAST'&&keys.every(k=>settled(r,k)));
+  const separate=paired.filter(r=>keys.every(k=>r[k+'_PRICING']==='SEPARATE'));
+  const budget=[1,10,25,100].includes(st.strategyBudget)?st.strategyBudget:100;
+  const cash=v=>(v<0?'-':v>0?'+':'')+'$'+Math.abs(v*budget).toFixed(2);
+  const total=(set,k,metric)=>set.reduce((s,r)=>s+Number(r[k+'_'+metric]),0);
+  html+=`<p>${paired.length} matched ${paired.length===1?'day':'days'} of ${days.length} tracked · $${budget} per day, split equally for singles. First 10 AM ET board vs. last refresh before the slate starts. ${st.lockSlips?'First two eligible distinct players, not a ticket.':''}</p>`;
+  if(guarded)html+='<p>Guarded keeps original prices unless a safety or line change requires a replacement. Only days with all three pairs settled count.</p>';
+  if(paired.length){
+    const diff=total(paired,'REFRESH','SINGLES')-total(paired,'LOCK','SINGLES');
+    html+=`<h3 class="${diff<0?'loss':'gain'}">${cash(diff)} refresh vs. lock in singles</h3>
+      <table><thead><tr><th>Top 2</th><th>W-L</th><th>Singles</th><th>Pair est.</th></tr></thead><tbody>`;
+    for(const k of keys){
+      const results=paired.flatMap(r=>legs(r,k).map(l=>l.result));
+      const record=['YES','NO'].map(x=>results.filter(t=>t===x).length).join('-');
+      html+=`<tr><td>${labels[k]}</td><td>${record}</td><td>${cash(total(paired,k,'SINGLES'))}</td><td>${separate.length?cash(total(separate,k,'PARLAY')):'n/a'}</td></tr>`;
+    }
+    html+=`</tbody></table><p>W-L excludes pushes and DNPs. Pair estimates use ${separate.length} matched days with separate games at one book, multiplying leg prices, not quoted parlays.</p>`;
+  }else html+='<p>No matched settled pairs yet. Missing or incomplete boards do not count.</p>';
+  html+='<details><summary>Daily picks and changes</summary>';
+  for(const r of days){
+    const status=paired.includes(r)?cash(Number(r.REFRESH_SINGLES)-Number(r.LOCK_SINGLES)):
+      (r.STAGE==='LAST'?keys.map(k=>r[k+'_STATUS']).join(' / '):r.STAGE);
+    html+=`<details><summary>${esc(r.GAME_DATE)} · ${esc(status)}</summary>`;
+    for(const k of keys){
+      const desc=legs(r,k).filter(Boolean).map(l=>esc(`#${l.rank} ${l.player} · ${l.market} ${l.side} ${l.line} (${l.odds>0?'+':''}${l.odds}, ${l.book}) · ${l.result}`));
+      const time=k==='GUARD'?'':String(r[k==='LOCK'?'MORNING_AT':'REFRESH_AT']||'').slice(11,16);
+      html+=`<p><b>${labels[k]} ${time?esc(time)+' ET':''}</b> · ${esc(r[k+'_STATUS'])}<br>${desc.join('<br>')}</p>`;
+    }
+    if(guarded)html+='<small>'+esc(r.GUARD_REASON)+'</small>';
+    html+='</details>';
+  }
+  return html+'</details></section>';
+}
 function renderStatsView(){
   const w=st.statsTimeWindow||'last_30d';
   let report=renderComparisonReport(st.comparisonPerformance||[],w,'NBA','RESEARCH_FEED');
   report=report.replace('<p>One pregame selection','<details><summary>How results are counted</summary><p>One pregame selection').replace('not a shared season across sports.</p>','not a shared season across sports.</p></details>');
   report=report.replace('<h3>Publication evidence</h3>','<details><summary>Publication evidence</summary>').replace('Same-game selections can be correlated.</p>','Same-game selections can be correlated.</p></details>');
   const today=easternTodayISO();
-  return renderTimeWindowSelector(w)+report+renderStrategyTracker(st.strategyDaily||[],w,today)+renderSelectionAnalysis(st.comparisonSelections||[],st.comparisonPerformance||[],w,today);
+  return renderTimeWindowSelector(w)+report+renderMorningLock(st.morningLock||[],w,today)+renderStrategyTracker(st.strategyDaily||[],w,today)+renderSelectionAnalysis(st.comparisonSelections||[],st.comparisonPerformance||[],w,today);
 }
 function renderStatsViewLegacy(){const w=st.statsTimeWindow||'last_30d';const rows=typeof getMemo==='function'?getMemo('statsRows:'+w,()=>st.pickPerformance||[]):(st.pickPerformance||[]);let html=renderTimeWindowSelector(w)+`<div class="card" style="margin:12px 16px">${esc(seasonForDate(easternTodayISO()))} research tracking · verified market provenance only. AI tiers are unvalidated; these results do not affect entry weights.</div>`;if(!rows.length)return html+`<div class="empty" style="padding:40px 20px;text-align:center">📊 New-season tracking is awaiting eligible settled picks. Previous-season results are excluded.</div>`;if(!statsRowsForWindow(rows,w).length)return html+`<div class="empty" style="padding:40px 20px;text-align:center">No Pick Performance rows for ${statsWindowLabel(w)}.</div>`;const updated=rows.map(r=>statField(r,'LAST_UPDATED')).filter(Boolean).sort().pop()||'';html+=renderDriftAlerts(rows);html+=renderOverallCard(rows,w);html+=renderTierBreakdown(rows,w);html+=renderLeanBreakdown(rows,w);html+=renderCLVSummary(rows,w);html+=renderPropTypeList(rows,w,'best');html+=renderPropTypeList(rows,w,'worst');html+=`<div class="timestamp">Data through ${esc(updated||'latest grader run')} · Updated daily after grader run</div>`;return html}
 
@@ -1886,9 +1948,11 @@ function loadAllData(){
   return fetchSheet("NBA_Status").then(status=>Promise.all([fetchSheet("Tonights_Opponent").catch(()=>null),fetchSheet("Dashboard_Player_Stats").catch(()=>null),fetchSheet("DK_Player_Props").catch(()=>[]),fetchSheet("Home_Away_Splits").catch(()=>[]),fetchSheet("Daily_Picks").catch(()=>[]),fetchSheet("Teammate_Correlations").catch(()=>[]),fetchSheet(performanceTabName()).catch(()=>[]),fetchSheet(performanceTabName()+"_Snapshots").catch(()=>[])]).then(([tonight,stats,props,splits,picks,correlations,performance,snapshots])=>[tonight,stats,props,splits,picks,correlations,status,performance,snapshots]))
   .then(async ([tonight,stats,props,splits,picks,correlations,status,pickPerformance,pickPerformanceSnaps])=>{
     const strategyRequest=fetchSheet("Strategy_Daily").catch(()=>[]);
+    const lockRequest=fetchSheet("Morning_Lock_Daily").catch(()=>[]);
     st.comparisonPerformance=normalizeKeys(cleanRows(await fetchSheet("Comparison_Performance").catch(()=>[])));
     st.comparisonSelections=normalizeKeys(cleanRows(await fetchSheet("Comparison_Selections").catch(()=>[])));
     st.strategyDaily=normalizeKeys(cleanRows(await strategyRequest));
+    st.morningLock=normalizeKeys(cleanRows(await lockRequest));
     const after=await fetchSheet("NBA_Status");
     const run=status?.[0]?.RUN_ID;
     st.feedStatus=evaluateFeed(normalizeKeys(cleanRows(status)));
