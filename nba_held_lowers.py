@@ -54,14 +54,15 @@ def cohort(history):
     return captures
 
 
-def prior_minutes(logs, captures):
+def prior_minutes(logs, captures, slate=DAY):
     """Last five same-team appearances before the slate, not a projected role."""
     targets = {(r['team'], norm(r['player'])) for r in captures}
     games = defaultdict(dict)
+    season = season_for_date(slate)
     for row in logs:
         key = row.get('TEAM_ABBREVIATION'), norm(row.get('PLAYER_NAME'))
         day = str(row.get('GAME_DATE', ''))[:10]
-        if key not in targets or not day or day >= DAY or row.get('SEASON') != season_for_date(DAY):
+        if key not in targets or not day or day >= slate or row.get('SEASON') != season:
             continue
         minutes = number(row.get('MIN'))
         if minutes and minutes > 0:

@@ -363,6 +363,12 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(picks(book),picks(failed))
         self.assertNotIn(recovery.SUMMARY, failed.tabs)
 
+        with patch('nba_held_sides.capture',side_effect=RuntimeError('unavailable')) as capture:
+            failed,_ = self.run_engine(ai=True)
+        capture.assert_called_once()
+        for tab in ['Daily_Picks','Workload_V8_Current','Workload_V8_Captures']:
+            self.assertEqual(picks(book),picks(failed))
+
     def test_established_player_is_only_published_by_v6(self):
         book,_ = self.run_engine(ai=True, traded=True, established=True)
         row = book.tabs['Prop_EV'].get_all_records()[0]

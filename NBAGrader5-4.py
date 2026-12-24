@@ -751,6 +751,7 @@ print(f"   📋 Dates:     {', '.join(dates_to_grade)}")
 print("=" * 60)
 
 # --- 8. SHOW CUMULATIVE RECORD ---
+shadow_history = []
 try:
     from nba_minutes_challenger import report as minutes_shadow_report
     from datetime import datetime as shadow_datetime
@@ -950,6 +951,22 @@ try:
 except Exception as error:
     runlog.warn(f'Held lowers report failed: {type(error).__name__}')
     print(f'WARNING: observation-only held lowers report failed: {error}')
+
+try:
+    import nba_held_sides as sides
+    side_report = sides.run(sh, shadow_history, player_logs or [], study_boxes, today_str,
+                            nba_sources.final_boxes, runlog.warn)
+    for tab, rows in side_report.items():
+        if not pick_perf_safe_upload(sh, tab, pd.DataFrame(rows)):
+            raise RuntimeError('Could not publish ' + tab)
+        runlog.record_write(tab, len(rows))
+    for row in side_report.get(sides.SUMMARY, []):
+        if row['DATE'] == 'ALL':
+            print(f"Held sides {row['COHORT']} {row['SIDE']}: {row['SETTLED']} settled, "
+                  f"{row['PENDING']} pending, {row['UNPAIRED']} unpaired")
+except Exception as error:
+    runlog.warn(f'Held sides report failed: {type(error).__name__}')
+    print(f'WARNING: observation-only held sides report failed: {error}')
 
 try:
     import nba_strategy_daily as strategies

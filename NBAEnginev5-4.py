@@ -2686,6 +2686,7 @@ except Exception as error:
     print(f'WARNING: observation-only V8 study not saved: {error}')
 
 # Independent recovery replay: never replace live roles, role history or V8 captures.
+checks = None
 try:
     import nba_lineup_recovery as recovery
     if v8_rows is None:
@@ -2701,6 +2702,18 @@ try:
 except Exception as error:
     runlog.warn(f'Lineup observation failed: {type(error).__name__}')
     print(f'WARNING: observation-only lineup study not saved: {error}')
+
+if checks is not None:
+    try:
+        import nba_held_sides as sides
+        paired = sides.capture(checks, v8_rows, audit_candidates, normalizePlayerName)
+        added = recovery.append_observations(sh, sides.CAPTURES, paired)
+        runlog.record_write(sides.CAPTURES, added)
+        print(f'Held sides (observation only): {added} new holds, '
+              f"{sum(r['PAIR_STATUS'] != 'PAIRED' for r in paired)} without a unique pair this run")
+    except Exception as error:
+        runlog.warn(f'Held sides capture failed: {type(error).__name__}')
+        print(f'WARNING: observation-only held sides capture failed: {error}')
 
 print("\n" + "=" * 60)
 print("🏀 NBA ENGINE v8.5 — RUN COMPLETE")

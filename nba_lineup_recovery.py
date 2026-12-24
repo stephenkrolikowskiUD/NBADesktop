@@ -275,28 +275,31 @@ def study(day, run_id, observed, starts, payload, roster, fetched, retained, rot
     return details, totals
 
 
+def append_observations(book, tab, rows):
+    """First column is the immutable observation key."""
+    import gspread
+    if not rows:
+        return 0
+    fields = list(rows[0])
+    try:
+        ws = book.worksheet(tab)
+    except gspread.exceptions.WorksheetNotFound:
+        ws = book.add_worksheet(title=tab, rows=max(100, len(rows)+1), cols=len(fields))
+    header = ws.row_values(1)
+    if not header:
+        ws.update(range_name='A1', values=[fields], value_input_option='RAW')
+    elif header != fields:
+        raise ValueError(f'Unexpected {tab} columns')
+    seen = set(ws.col_values(1))
+    new = [[r[k] for k in fields] for r in rows if r[fields[0]] not in seen]
+    if new:
+        ws.append_rows(new, value_input_option='RAW')
+        if not {r[0] for r in new}.issubset(ws.col_values(1)):
+            raise RuntimeError(f'{tab} readback failed')
+    return len(new)
+
+
 def save(book, details, totals):
     """Idempotent per-run history. A refresh never rewrites earlier observations."""
-    import gspread
-    def append(tab, rows):
-        if not rows:
-            return 0
-        fields = list(rows[0])
-        try:
-            ws = book.worksheet(tab)
-        except gspread.exceptions.WorksheetNotFound:
-            ws = book.add_worksheet(title=tab, rows=max(100, len(rows)+1), cols=len(fields))
-        header = ws.row_values(1)
-        if not header:
-            ws.update(range_name='A1', values=[fields], value_input_option='RAW')
-        elif header != fields:
-            raise ValueError(f'Unexpected {tab} columns')
-        seen = set(ws.col_values(1))
-        new = [[r[k] for k in fields] for r in rows if r[fields[0]] not in seen]
-        if new:
-            ws.append_rows(new, value_input_option='RAW')
-            if not {r[0] for r in new}.issubset(ws.col_values(1)):
-                raise RuntimeError(f'{tab} readback failed')
-        return len(new)
-
-    return {DETAIL: append(DETAIL, details), SUMMARY: append(SUMMARY, [totals])}
+    return {DETAIL: append_observations(book, DETAIL, details),
+            SUMMARY: append_observations(book, SUMMARY, [totals])}

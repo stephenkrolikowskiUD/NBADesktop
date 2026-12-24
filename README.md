@@ -591,6 +591,28 @@ on the subset with all seven ranks settled. Daily return uses budget, including
 refunded amounts; maximum drop is measured from the prior cumulative peak.
 The report is rebuilt for grade corrections and never read by the engine.
 
+### Paired sides of held lowers (observation only)
+
+Run the engine before tip, then the grader after the slate date. No extra odds
+request, live pick, model input, or change to Daily_Picks. These are alternative
+outcomes, not two positions to combine.
+
+- `Held_Sides_Captures` is created on the first eligible engine run. It freezes
+  the first unresolved lineup/clock SCREEN under per date, event, player and
+  market that V6, V7 and V8 all declined. A later line or book cannot replace it.
+  `ODDS` is the original lower. `OVER_ODDS` must come from that same candidate,
+  with the same event, player, market, book, line, lower price, start and quote time.
+- `Held_Sides_Results` grades both sides off a single verified final box, with
+  minutes and prior-five context. Missing or ambiguous pairs remain visible but
+  are excluded from both returns. Missing boxes stay pending; a DNP has no stake
+  and a push returns the stake. The grader reuses existing box requests and
+  retries up to three additional outstanding dates per run.
+- `Held_Sides_Summary` compares one unit per paired, settled quote. `ORIGINAL_15`
+  is the fixed Dec 22 study, joined to the same run and exact pregame market in
+  Minutes_Shadow_History, which recorded the over price. `FORWARD` shows new
+  engine captures separately, with daily rows and an ALL total. Do not add
+  daily rows to ALL. Multiple markets on the same player can move together.
+
 ### Held lowers (observation only)
 
 The grader follows the 15 unresolved SCREEN unders from the Dec 22, 2026
