@@ -16,6 +16,7 @@ from google.auth import default
 from google.oauth2.service_account import Credentials
 from nba_api.stats.endpoints import leaguegamelog
 from run_logger import RunLogger
+from nba_grader_sheets import GraderHTTPClient, GraderWorkbook
 from publication_ledger import annotate
 from nba_security import safe_print as print
 import nba_sources
@@ -32,14 +33,14 @@ def get_gspread_client():
     if svc_json:
         creds = Credentials.from_service_account_info(json.loads(svc_json), scopes=scopes)
         print("✅ Google auth via service account env")
-        return gspread.authorize(creds)
+        return gspread.authorize(creds, http_client=GraderHTTPClient)
     try:
         from google.colab import auth as colab_auth
         print("Authenticating with Google...")
         colab_auth.authenticate_user()
         creds, _ = default(scopes=scopes)
         print("✅ Google auth via Colab")
-        return gspread.authorize(creds)
+        return gspread.authorize(creds, http_client=GraderHTTPClient)
     except Exception as e:
         raise RuntimeError("Google auth unavailable. Set GOOGLE_SERVICE_ACCOUNT_JSON or run in Colab.") from e
 
@@ -48,7 +49,7 @@ gc = get_gspread_client()
 SHEET_NAME = 'NBA_Dashboard_Data'
 SHEET_ID = os.environ.get('NBA_SHEET_ID') or '12gBgVx_RCsIytjZHjfZWgLtG-R-zcPbYYE-CVFd4EDw'
 SNAPSHOT_DATE = "2026-05-04"
-sh = gc.open_by_key(SHEET_ID)
+sh = GraderWorkbook(gc.open_by_key(SHEET_ID))
 print(f"✅ Connected to Google Sheet: {SHEET_ID}")
 runlog = RunLogger(gc, SHEET_ID, sport='NBA', kind='grader')
 runlog.install_exception_hook()

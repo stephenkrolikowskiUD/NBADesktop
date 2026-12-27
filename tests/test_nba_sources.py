@@ -150,6 +150,10 @@ class GraderIntegrationTests(unittest.TestCase):
         ws.batch_update=lambda cells:[ws.rows[int(''.join(c for c in cell['range'] if c.isdigit()))-1].__setitem__(ord(cell['range'][0])-65,cell['values'][0][0]) for cell in cells]
         class Book:
             def __init__(self):self.tabs={'Daily_Picks':ws}
+            def worksheets(self):
+                for title, sheet in self.tabs.items():
+                    sheet.title = title
+                return list(self.tabs.values())
             def worksheet(self,title):
                 if title not in self.tabs:raise gspread.exceptions.WorksheetNotFound(title)
                 return self.tabs[title]
