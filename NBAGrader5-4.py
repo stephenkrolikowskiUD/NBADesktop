@@ -992,6 +992,22 @@ except Exception as error:
     runlog.warn(f'Morning Lock report failed: {type(error).__name__}')
     print(f'WARNING: Morning Lock report failed: {error}')
 
+try:
+    import nba_threes as threes
+    three_reports = threes.run(sh, df_all.to_dict('records'), player_logs or [],
+                               [g for games in study_boxes.values() for g in games], today_str)
+    for tab, rows in three_reports.items():
+        if not pick_perf_safe_upload(sh, tab, pd.DataFrame(rows)):
+            raise RuntimeError('Could not publish ' + tab)
+        runlog.record_write(tab, len(rows))
+    for group in three_reports.get(threes.SUMMARY, []):
+        if group['DECISION'] == 'ALL' and group['GROUP'] in ('PUBLISHED', 'TOP_2', 'TOP_2_10AM'):
+            print(f"Threes (observation only) {group['GROUP']}: {group['SETTLED']} settled, "
+                  f"{group['PENDING']} pending, {group['PASSES']} settled passes")
+except Exception as error:
+    runlog.warn(f'Threes report failed: {type(error).__name__}')
+    print(f'WARNING: observation-only threes report failed: {error}')
+
 # Keep the exit handler for earlier crashes only. A failed verification must
 # stop the workflow, not trigger another blind append during shutdown.
 atexit.unregister(runlog.finalize_and_write)

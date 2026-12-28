@@ -2726,6 +2726,29 @@ if checks is not None:
         runlog.warn(f'Held sides capture failed: {type(error).__name__}')
         print(f'WARNING: observation-only held sides capture failed: {error}')
 
+if not df_props.empty:
+    try:
+        import nba_threes as threes
+        from nba_lineup_recovery import append_observations
+        three_teams = {**full_to_abbr, 'LA Clippers': 'LAC', 'Los Angeles Clippers': 'LAC'}
+        three_matchups = {eid: {three_teams.get(event.get(side)) for side in ('home_team', 'away_team')}
+                          for eid, event in events_by_id.items()}
+        observations = threes.capture(
+            today_str, RUN_ID, datetime.now(pytz.UTC), df_props.to_dict('records'),
+            df_tonight_sheet.to_dict('records'), workload_logs, df_picks.to_dict('records'),
+            three_matchups, normalizePlayerName)
+        added = append_observations(sh, threes.CAPTURES, observations)
+        runlog.record_write(threes.CAPTURES, added)
+        expected = sum(p.get('prop_type') == 'FG3M' for p in df_picks.to_dict('records'))
+        captured = sum(bool(r['PUBLICATION_ID']) for r in observations)
+        if expected != captured:
+            runlog.warn(f'Threes: only {captured}/{expected} published quotes matched pregame pairs')
+        print(f'Threes (observation only): {added} new captures, {captured}/{expected} published, '
+              f"{sum(r['LIVE_RANK'] in (1, 2) for r in observations)} Top 2")
+    except Exception as error:
+        runlog.warn(f'Threes capture failed: {type(error).__name__}')
+        print(f'WARNING: observation-only threes capture failed: {error}')
+
 print("\n" + "=" * 60)
 print("🏀 NBA ENGINE v8.5 — RUN COMPLETE")
 print("=" * 60)
