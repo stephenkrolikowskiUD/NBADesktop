@@ -132,10 +132,13 @@ class SourcesTests(unittest.TestCase):
 
 
 class GraderIntegrationTests(unittest.TestCase):
-    def grade(self,final_rows,changed=False,missing_column=False,partial=False,extra_tabs=None):
+    def grade(self,final_rows,changed=False,missing_column=False,partial=False,extra_tabs=None,pick=None):
         day=(datetime.now().date()-timedelta(days=1)).isoformat()
         headers=['DATE','player','team','prop_type','line','lean','HIT','ACTUAL_STAT','RESULT','RUN_NUMBER','confidence']
         ws=Sheet([headers,[day,'BOS Player 0','BOS','PTS','19.5','OVER','','','','1','LEAN']])
+        if pick:
+            record = {**dict(zip(*ws.rows)), **pick}
+            ws = Sheet([list(record), list(record.values())])
         if missing_column:
             ws.rows[0][7]='WRONG_COLUMN'
         if changed:
@@ -205,6 +208,17 @@ class GraderIntegrationTests(unittest.TestCase):
                    (r['SCOPE'],r['SIDE'],r['PROP'],r['GROUP'])==('SCREEN','UNDER','RA','V8_ONLY'))
         self.assertEqual(group['ROI_PCT'],80)
     def test_missing_player_stays_pending(self):self.assertEqual(self.grade([])['HIT'],'')
+    def test_davis_reviewed_inactive_and_participation_conflict(self):
+        pick = dict(DATE='2026-12-18', player='Anthony Davis', team='WAS', opponent='NYK',
+                    prop_type='STL', line='0.5', lean='OVER', EVENT_ID='ce2e98943ea5c6540da03670737b9fd1')
+        fields = ('ACTUAL_STAT', 'HIT', 'RESULT')
+        result = self.grade([], pick=pick)
+        self.assertEqual([result[k] for k in fields], ['DNP'] * 3)
+        played = dict(PLAYER_NAME='Anthony Davis', TEAM_ABBREVIATION='WAS', MIN=30, PTS=18,
+                      REB=10, AST=2, STL=1, BLK=1, TOV=2, FG3M=0, DNP=False)
+        conflict = self.grade([played], pick=pick)
+        self.assertEqual([conflict[k] for k in fields], [''] * 3)
+        self.assertEqual(self.grade([], pick=dict(pick, EVENT_ID='other'))['HIT'], '')
     def test_other_final_game_does_not_imply_dnp(self):
         row={'PLAYER_NAME':'Another Player','PTS':20,'REB':10,'AST':10,'STL':1,'BLK':1,'TOV':2,'FG3M':2,'MIN':30,'DNP':False}
         self.assertEqual(self.grade([row])['HIT'],'')

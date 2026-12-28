@@ -1,4 +1,4 @@
-"""Manually reviewed final scorer reports, never pregame injury predictions."""
+"""Manually reviewed NBA final inactive lists, never pregame injury predictions."""
 
 # Odds event ID -> Eastern date, player, team, opponent, official inactive list.
 INACTIVE = {
@@ -14,6 +14,9 @@ INACTIVE = {
     '5aeadcadff3284becae4c7279bd252ec': (
         '2026-11-29', 'Zion Williamson', 'NOP', 'POR',
         'https://statsdmz.nba.com/pdfs/20261129/20261129_NOPPOR_book.pdf'),
+    'ce2e98943ea5c6540da03670737b9fd1': (
+        '2026-12-18', 'Anthony Davis', 'WAS', 'NYK',
+        'https://www.nba.com/game/nyk-vs-was-0022600386/box-score'),
 }
 
 
