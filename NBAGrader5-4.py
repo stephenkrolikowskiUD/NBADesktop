@@ -1008,6 +1008,23 @@ except Exception as error:
     runlog.warn(f'Threes report failed: {type(error).__name__}')
     print(f'WARNING: observation-only threes report failed: {error}')
 
+try:
+    import nba_blowout as blowout
+    blowout_reports = blowout.run(sh, df_all.to_dict('records'),
+                                  [g for games in study_boxes.values() for g in games],
+                                  player_logs or [], today_str, runlog.warn)
+    for tab, rows in blowout_reports.items():
+        if not pick_perf_safe_upload(sh, tab, pd.DataFrame(rows)):
+            raise RuntimeError('Could not publish ' + tab)
+        runlog.record_write(tab, len(rows))
+    if blowout_reports:
+        totals = blowout_reports[blowout.SUMMARY][0]
+        print(f"Blowout (observation only): {totals['SETTLED']} settled, "
+              f"{totals['Q3_N']} with margins, {totals['Q4_N']} with fourth-quarter minutes")
+except Exception as error:
+    runlog.warn(f'Blowout report failed: {type(error).__name__}')
+    print(f'WARNING: observation-only blowout report failed: {error}')
+
 # Keep the exit handler for earlier crashes only. A failed verification must
 # stop the workflow, not trigger another blind append during shutdown.
 atexit.unregister(runlog.finalize_and_write)

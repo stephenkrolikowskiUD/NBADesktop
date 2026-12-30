@@ -1014,6 +1014,7 @@ except Exception as e:
 # --- 5.1 FETCH LIVE VEGAS ODDS ---
 print("Fetching Live Vegas Odds...")
 df_odds = pd.DataFrame()
+odds_games = []
 try:
     def _fetch_game_odds():
         response = requests.get('https://api.the-odds-api.com/v4/sports/basketball_nba/odds',
@@ -2748,6 +2749,24 @@ if not df_props.empty:
     except Exception as error:
         runlog.warn(f'Threes capture failed: {type(error).__name__}')
         print(f'WARNING: observation-only threes capture failed: {error}')
+
+if not df_picks.empty:
+    try:
+        import nba_blowout as blowout
+        from nba_lineup_recovery import append_observations
+        observations = blowout.capture(
+            today_str, RUN_ID, datetime.now(pytz.UTC), df_picks.to_dict('records'),
+            df_player_upload.loc[df_player_upload['SEASON'] == NBA_SEASON].to_dict('records'),
+            odds_games or [], {**full_to_abbr, 'Los Angeles Clippers': 'LAC', 'LA Clippers': 'LAC'})
+        added = append_observations(sh, blowout.CAPTURES, observations)
+        runlog.record_write(blowout.CAPTURES, added)
+        priced = sum(r['TEAM_SPREAD'] != '' for r in observations)
+        print(f'Blowout (observation only): {added} new captures, {priced}/{len(df_picks)} with spreads')
+        if priced < len(df_picks):
+            runlog.warn('Blowout study: incomplete pregame spread coverage')
+    except Exception as error:
+        runlog.warn(f'Blowout capture failed: {type(error).__name__}')
+        print(f'WARNING: observation-only blowout capture failed: {error}')
 
 print("\n" + "=" * 60)
 print("🏀 NBA ENGINE v8.5 — RUN COMPLETE")
