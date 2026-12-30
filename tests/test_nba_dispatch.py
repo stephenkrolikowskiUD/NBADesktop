@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import gspread
 from nba_dispatch import resolve_slot, guard_run, verify_publication, published_slot
 from run_logger import RunLogger
+from nba_grader_sheets import GraderHTTPClient
 
 
 def at(value):
@@ -17,12 +18,14 @@ def at(value):
 class DispatchTests(unittest.TestCase):
     def test_engine_duplicate_exits_before_network(self):
         book = Mock()
-        book.worksheet.return_value.get_all_records.return_value = [dict(
+        log = Mock(title='Run_Log')
+        book.worksheets.return_value = [log]
+        log.get_all_records.return_value = [dict(
             slot_key='2026-11-11@10:00', sport='NBA', kind='engine', status='OK',
             publication_status='READY', publication_run_id='abc')]
         gc = Mock()
         gc.open_by_key.return_value = book
-        with patch('gspread.authorize', return_value=gc), \
+        with patch('gspread.authorize', return_value=gc) as authorize, \
              patch('google.oauth2.service_account.Credentials.from_service_account_info'), \
              patch('atexit.register'), patch('sys.excepthook'), \
              patch('requests.get') as network, \
@@ -31,6 +34,8 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as error:
                 runpy.run_path(str(Path(__file__).resolve().parents[1] / 'NBAEnginev5-4.py'))
             self.assertEqual(error.exception.code, 0)
+            self.assertIs(authorize.call_args.kwargs['http_client'], GraderHTTPClient)
+            book.worksheets.assert_called_once_with()
             network.assert_not_called()
 
     def test_native_dst_and_midnight(self):

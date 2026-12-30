@@ -143,11 +143,13 @@ class RunLogger:
                 print(f'Run_Log verified: {self.status} - {self.run_id}')
                 return
 
-    def finalize_and_write(self):
+    def finalize_and_write(self, book=None):
         """Best effort for engine shutdown or an uncaught grader failure."""
         try:
             values = self._finished_row()
-            self._write(self.gc.open_by_key(self.sheet_id), values, verify=False)
+            if book is None:
+                book = self.gc.open_by_key(self.sheet_id)
+            self._write(book, values, verify=False)
             print(f"Run_Log: {self.status} ({values['duration_sec']}s) - {self.run_id}")
         except Exception as e:
             print(f"⚠️ Failed to write Run_Log row: {e}")

@@ -37,6 +37,9 @@ class Sheet:
         return self.rows[number - 1] if len(self.rows) >= number else []
     def col_values(self, number):
         return [row[number - 1] for row in self.rows]
+    def batch_get(self, ranges):
+        assert ranges == ['1:1', 'A:A']
+        return self.rows[:1], [[row[0]] for row in self.rows]
     def get_all_records(self):
         return [dict(zip(self.rows[0], row)) for row in self.rows[1:]] if self.rows else []
     def resize(self, rows, cols):
@@ -56,6 +59,10 @@ class Sheet:
 class Workbook:
     def __init__(self, seed):
         self.tabs = {'Player_Stats': Sheet([list(seed.columns)] + seed.values.tolist())}
+    def worksheets(self):
+        for title, sheet in self.tabs.items():
+            sheet.title = title
+        return list(self.tabs.values())
     def worksheet(self, name):
         if name not in self.tabs:
             raise gspread.exceptions.WorksheetNotFound(name)
@@ -230,7 +237,7 @@ class EngineTests(unittest.TestCase):
         client=type('Client',(),{'open_by_key':lambda self,key:book})()
         with contextlib.ExitStack() as stack:
             for obj,attr,value in [
-                (gspread,'authorize',lambda creds:client),
+                (gspread,'authorize',lambda creds, http_client:client),
                 (leaguegamelog,'LeagueGameLog',logs),
                 (commonallplayers,'CommonAllPlayers',lambda **kwargs:FrameResponse(roster)),
                 (leaguedashteamstats,'LeagueDashTeamStats',lambda **kwargs:(_ for _ in ()).throw(RuntimeError('Team feed unavailable'))),

@@ -1,4 +1,4 @@
-"""Read budget for the NBA grader. Never replay writes or cache cell contents."""
+"""Shared NBA engine and grader read budget. Never replay writes or cache cell contents."""
 from collections import deque
 import random
 import time

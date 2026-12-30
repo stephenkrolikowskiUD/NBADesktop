@@ -18,6 +18,7 @@ from google.oauth2.service_account import Credentials
 from nba_api.stats.endpoints import leaguegamelog, leaguedashteamstats, scoreboardv3, commonallplayers
 from nba_api.stats.static import teams
 from run_logger import RunLogger
+from nba_grader_sheets import GraderHTTPClient as SheetsHTTPClient, GraderWorkbook as SheetsWorkbook
 from nba_dispatch import guard_run, verify_publication
 from publication_ledger import identify, publish_receipts
 from nba_security import redact, register_secret, safe_print as print
@@ -135,21 +136,21 @@ def get_gspread_client():
         "https://www.googleapis.com/auth/drive",
     ]
     service_file = os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE")
-    if service_file:
-        return gspread.authorize(Credentials.from_service_account_file(service_file, scopes=scopes))
     svc_json = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON") or os.environ.get("GSPREAD_SERVICE_ACCOUNT_JSON")
-    if svc_json:
+    if service_file:
+        creds = Credentials.from_service_account_file(service_file, scopes=scopes)
+    elif svc_json:
         creds = Credentials.from_service_account_info(json.loads(svc_json), scopes=scopes)
         print("✅ Google auth via service account env")
-        return gspread.authorize(creds)
-    try:
-        from google.colab import auth as colab_auth
-        colab_auth.authenticate_user()
-        creds, _ = default(scopes=scopes)
-        print("✅ Google auth via Colab")
-        return gspread.authorize(creds)
-    except Exception as e:
-        raise RuntimeError("Google auth unavailable. Set GOOGLE_SERVICE_ACCOUNT_JSON or run in Colab.") from e
+    else:
+        try:
+            from google.colab import auth as colab_auth
+            colab_auth.authenticate_user()
+            creds, _ = default(scopes=scopes)
+            print("✅ Google auth via Colab")
+        except Exception as e:
+            raise RuntimeError("Google auth unavailable. Set GOOGLE_SERVICE_ACCOUNT_JSON or run in Colab.") from e
+    return gspread.authorize(creds, http_client=SheetsHTTPClient)
 
 def load_secret(name, prompt_text=None, allow_missing=False):
     env_val = os.environ.get(name)
@@ -173,10 +174,10 @@ def load_secret(name, prompt_text=None, allow_missing=False):
 
 gc = get_gspread_client()
 try:
-    sh = gc.open_by_key(SHEET_ID)
+    sh = SheetsWorkbook(gc.open_by_key(SHEET_ID))
     print(f"✅ Connected to Google Sheet: {SHEET_ID}")
     runlog = RunLogger(gc, SHEET_ID, sport='NBA', kind='engine')
-    atexit.register(runlog.finalize_and_write)
+    atexit.register(runlog.finalize_and_write, sh)
     runlog.install_exception_hook(on_failure=lambda: publish_status('FAILED') if 'publish_status' in globals() else None)
 except Exception as e:
     raise RuntimeError("Could not open NBA spreadsheet") from e

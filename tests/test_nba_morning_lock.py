@@ -57,6 +57,7 @@ class MorningLockTests(unittest.TestCase):
             rows = []
             sheet.row_values.side_effect = lambda i: rows[i-1] if rows else []
             sheet.col_values.side_effect = lambda i: [r[i-1] for r in rows]
+            sheet.batch_get.side_effect = lambda ranges: (rows[:1], [[r[0]] for r in rows])
             sheet.update.side_effect = lambda values, **kw: rows.extend(values)
             sheet.append_rows.side_effect = lambda values, **kw: rows.extend(values)
             sheet.get_all_records.side_effect = lambda: [dict(zip(rows[0],r)) for r in rows[1:]]

@@ -146,7 +146,7 @@ class Threes(unittest.TestCase):
         book.worksheet.side_effect = sheets.__getitem__
         sheets[t.RESULTS].get_all_records.return_value = []
         values = []
-        sheet.row_values.side_effect = lambda n: values[0] if values else []
+        sheet.batch_get.side_effect = lambda ranges: (values[:1], [[r[0]] for r in values])
         sheet.col_values.side_effect = lambda n: [r[0] for r in values]
         sheet.update.side_effect = lambda **kw: values.extend(kw['values'])
         sheet.append_rows.side_effect = lambda rows, **kw: values.extend(rows)

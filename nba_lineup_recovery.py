@@ -285,15 +285,25 @@ def append_observations(book, tab, rows):
         ws = book.worksheet(tab)
     except gspread.exceptions.WorksheetNotFound:
         ws = book.add_worksheet(title=tab, rows=max(100, len(rows)+1), cols=len(fields))
-    header = ws.row_values(1)
-    if not header:
-        ws.update(range_name='A1', values=[fields], value_input_option='RAW')
-    elif header != fields:
-        raise ValueError(f'Unexpected {tab} columns')
-    seen = set(ws.col_values(1))
-    new = [[r[k] for k in fields] for r in rows if r[fields[0]] not in seen]
+        header, seen = [], set()
+    else:
+        headers, keys = ws.batch_get(['1:1', 'A:A'])
+        header = headers[0] if headers else []
+        seen = {row[0] for row in keys if row}
+        if (header or seen) and header != fields:
+            raise ValueError(f'Unexpected {tab} columns')
+    new = []
+    for row in rows:
+        key = row[fields[0]]
+        if key not in seen:
+            new.append([row[k] for k in fields])
+            seen.add(key)
     if new:
-        ws.append_rows(new, value_input_option='RAW')
+        if header:
+            ws.append_rows(new, value_input_option='RAW')
+        else:
+            ws.update(range_name='A1', values=[fields, *new], value_input_option='RAW')
+        # A throttled readback must retry only the GET, never the append.
         if not {r[0] for r in new}.issubset(ws.col_values(1)):
             raise RuntimeError(f'{tab} readback failed')
     return len(new)
